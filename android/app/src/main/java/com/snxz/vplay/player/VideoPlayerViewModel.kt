@@ -1,0 +1,337 @@
+package com.snxz.vplay.player
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.snxz.vplay.data.PreferencesRepository
+import com.snxz.vplay.data.VideoItem
+import com.snxz.vplay.model.OrientationLockMode
+import com.snxz.vplay.model.PlayerMode
+import com.snxz.vplay.model.PlayerSettings
+import com.snxz.vplay.model.PortraitScaleMode
+import com.snxz.vplay.model.SbsFormat
+import com.snxz.vplay.model.ViewMode
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+data class SeekFeedback(
+    val deltaSec: Int,
+    val eventId: Long
+)
+
+class VideoPlayerViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val preferencesRepository = PreferencesRepository(application)
+    val exoController = ExoPlayerController(application)
+
+    val settings: StateFlow<PlayerSettings> = preferencesRepository.settingsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = PlayerSettings()
+    )
+
+    val playbackState: StateFlow<PlaybackUiState> = exoController.state
+
+    private val _playlist = MutableStateFlow<List<VideoItem>>(emptyList())
+    val playlist: StateFlow<List<VideoItem>> = _playlist.asStateFlow()
+
+    private val _currentIndex = MutableStateFlow(-1)
+    val currentIndex: StateFlow<Int> = _currentIndex.asStateFlow()
+
+    private val _currentVideo = MutableStateFlow<VideoItem?>(null)
+    val currentVideo: StateFlow<VideoItem?> = _currentVideo.asStateFlow()
+
+    private val _isUiLocked = MutableStateFlow(false)
+    val isUiLocked: StateFlow<Boolean> = _isUiLocked.asStateFlow()
+
+    private val _orientationLock = MutableStateFlow(OrientationLockMode.AUTO)
+    val orientationLock: StateFlow<OrientationLockMode> = _orientationLock.asStateFlow()
+
+    private val _gyroEnabled = MutableStateFlow(false)
+    val gyroEnabled: StateFlow<Boolean> = _gyroEnabled.asStateFlow()
+
+    private val _hudVisible = MutableStateFlow(true)
+    val hudVisible: StateFlow<Boolean> = _hudVisible.asStateFlow()
+
+    private val _fovDisplayDeg = MutableStateFlow<Float?>(null)
+    val fovDisplayDeg: StateFlow<Float?> = _fovDisplayDeg.asStateFlow()
+
+    private val _seekFeedback = MutableStateFlow<SeekFeedback?>(null)
+    val seekFeedback: StateFlow<SeekFeedback?> = _seekFeedback.asStateFlow()
+
+    private val _portraitScaleMode = MutableStateFlow(PortraitScaleMode.FIT_HEIGHT)
+    val portraitScaleMode: StateFlow<PortraitScaleMode> = _portraitScaleMode.asStateFlow()
+
+    private val _resumedFromMs = MutableStateFlow<Long?>(null)
+    val resumedFromMs: StateFlow<Long?> = _resumedFromMs.asStateFlow()
+
+    private var hudAutoHideJob: Job? = null
+    private var fovHideJob: Job? = null
+    private var seekHideJob: Job? = null
+    private var resumeHideJob: Job? = null
+    private var progressSaveJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            settings.collect { latest ->
+                exoController.setPlaybackSpeed(latest.playbackSpeed)
+            }
+        }
+        viewModelScope.launch {
+            playbackState.collect { state ->
+                if (state.isPlaying) {
+                    scheduleHudAutoHide()
+                } else {
+                    hudAutoHideJob?.cancel()
+                    _hudVisible.value = true
+                }
+            }
+        }
+        startPeriodicProgressSaver()
+    }
+
+    fun openPlaylist(videos: List<VideoItem>, startIndex: Int) {
+        if (videos.isEmpty()) return
+        val safeIdx = startIndex.coerceIn(0, videos.lastIndex)
+        saveCurrentProgressSync()
+
+        _playlist.value = videos
+        loadIndex(safeIdx)
+    }
+
+    fun playNext() {
+        val list = _playlist.value
+        val next = _currentIndex.value + 1
+        if (next in list.indices) {
+            saveCurrentProgressSync()
+            loadIndex(next)
+        }
+    }
+
+    fun playPrevious() {
+        val list = _playlist.value
+        val prev = _currentIndex.value - 1
+        if (prev in list.indices) {
+            saveCurrentProgressSync()
+            loadIndex(prev)
+        }
+    }
+
+    fun retry() {
+        val video = _currentVideo.value ?: return
+        val pos = exoController.currentPositionMs()
+        exoController.load(video.uri, pos)
+    }
+
+    fun startOver() {
+        val video = _currentVideo.value ?: return
+        _resumedFromMs.value = null
+        exoController.seekTo(0L)
+        viewModelScope.launch {
+            preferencesRepository.clearResumePosition(video.uri.toString())
+        }
+    }
+
+    fun dismissResumeNotice() {
+        _resumedFromMs.value = null
+    }
+
+    fun setViewMode(mode: ViewMode) {
+        viewModelScope.launch {
+            preferencesRepository.updateSettings { it.copy(viewMode = mode) }
+        }
+        showHud()
+    }
+
+    fun toggleSbs() {
+        viewModelScope.launch {
+            preferencesRepository.updateSettings { it.copy(isSbs = !it.isSbs) }
+        }
+        showHud()
+    }
+
+    fun toggleSbsFormat() {
+        viewModelScope.launch {
+            preferencesRepository.updateSettings {
+                val next = if (it.sbsFormat == SbsFormat.HORIZONTAL) SbsFormat.VERTICAL else SbsFormat.HORIZONTAL
+                it.copy(sbsFormat = next)
+            }
+        }
+        showHud()
+    }
+
+    fun toggleInvertStereo() {
+        viewModelScope.launch {
+            preferencesRepository.updateSettings { it.copy(invertStereo = !it.invertStereo) }
+        }
+        showHud()
+    }
+
+    fun setPlayerMode(mode: PlayerMode) {
+        viewModelScope.launch {
+            preferencesRepository.updateSettings { it.copy(playerMode = mode) }
+        }
+        showHud()
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        exoController.setPlaybackSpeed(speed)
+        viewModelScope.launch {
+            preferencesRepository.updateSettings { it.copy(playbackSpeed = speed) }
+        }
+        showHud()
+    }
+
+    fun setUiLocked(locked: Boolean) {
+        _isUiLocked.value = locked
+        if (locked) {
+            _hudVisible.value = false
+            hudAutoHideJob?.cancel()
+        } else {
+            showHud()
+        }
+    }
+
+    fun cycleOrientationLock() {
+        val next = when (_orientationLock.value) {
+            OrientationLockMode.AUTO -> OrientationLockMode.LANDSCAPE
+            OrientationLockMode.LANDSCAPE -> OrientationLockMode.PORTRAIT
+            OrientationLockMode.PORTRAIT -> OrientationLockMode.AUTO
+        }
+        _orientationLock.value = next
+        showHud()
+    }
+
+    fun setOrientationLock(mode: OrientationLockMode) {
+        _orientationLock.value = mode
+        showHud()
+    }
+
+    fun toggleGyro() {
+        _gyroEnabled.value = !_gyroEnabled.value
+        showHud()
+    }
+
+    fun setGyroEnabled(enabled: Boolean) {
+        _gyroEnabled.value = enabled
+    }
+
+    fun cyclePortraitScaleMode(): PortraitScaleMode {
+        val next = when (_portraitScaleMode.value) {
+            PortraitScaleMode.FIT_HEIGHT -> PortraitScaleMode.FIT_SCREEN
+            PortraitScaleMode.FIT_SCREEN -> PortraitScaleMode.CENTER_FOCUS
+            PortraitScaleMode.CENTER_FOCUS -> PortraitScaleMode.FIT_HEIGHT
+        }
+        _portraitScaleMode.value = next
+        showHud()
+        return next
+    }
+
+    fun showHud() {
+        if (_isUiLocked.value) return
+        _hudVisible.value = true
+        scheduleHudAutoHide()
+    }
+
+    fun toggleHud() {
+        if (_isUiLocked.value) return
+        if (_hudVisible.value) {
+            hudAutoHideJob?.cancel()
+            _hudVisible.value = false
+        } else {
+            showHud()
+        }
+    }
+
+    fun seekByWithFeedback(deltaMs: Long) {
+        exoController.seekBy(deltaMs)
+        val deltaSec = (deltaMs / 1000L).toInt()
+        _seekFeedback.value = SeekFeedback(deltaSec = deltaSec, eventId = System.nanoTime())
+        seekHideJob?.cancel()
+        seekHideJob = viewModelScope.launch {
+            delay(700L)
+            _seekFeedback.value = null
+        }
+    }
+
+    fun notifyFovChanged(fovDeg: Float) {
+        _fovDisplayDeg.value = fovDeg
+        fovHideJob?.cancel()
+        fovHideJob = viewModelScope.launch {
+            delay(1100L)
+            _fovDisplayDeg.value = null
+        }
+    }
+
+    fun saveCurrentProgressSync() {
+        val video = _currentVideo.value ?: return
+        val pos = exoController.currentPositionMs()
+        val dur = exoController.durationMs()
+        viewModelScope.launch {
+            preferencesRepository.saveResumePosition(video.uri.toString(), pos, dur)
+        }
+    }
+
+    private fun loadIndex(index: Int) {
+        val video = _playlist.value.getOrNull(index) ?: return
+        _currentIndex.value = index
+        _currentVideo.value = video
+        _portraitScaleMode.value = PortraitScaleMode.FIT_HEIGHT
+        _resumedFromMs.value = null
+        showHud()
+
+        viewModelScope.launch {
+            val savedMap = preferencesRepository.resumePositionsFlow.first()
+            val savedPos = savedMap[video.uri.toString()] ?: 0L
+            val resumeStart = if (savedPos >= 5_000L) savedPos else 0L
+            exoController.load(video.uri, resumeStart)
+
+            if (resumeStart >= 5_000L) {
+                _resumedFromMs.value = resumeStart
+                resumeHideJob?.cancel()
+                resumeHideJob = launch {
+                    delay(5000L)
+                    _resumedFromMs.value = null
+                }
+            }
+        }
+    }
+
+    private fun scheduleHudAutoHide() {
+        hudAutoHideJob?.cancel()
+        if (!playbackState.value.isPlaying) return
+        hudAutoHideJob = viewModelScope.launch {
+            delay(3500L)
+            _hudVisible.value = false
+        }
+    }
+
+    private fun startPeriodicProgressSaver() {
+        progressSaveJob?.cancel()
+        progressSaveJob = viewModelScope.launch {
+            while (isActive) {
+                delay(5000L)
+                val video = _currentVideo.value
+                if (video != null && playbackState.value.isPlaying) {
+                    val pos = exoController.currentPositionMs()
+                    val dur = exoController.durationMs()
+                    preferencesRepository.saveResumePosition(video.uri.toString(), pos, dur)
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        saveCurrentProgressSync()
+        exoController.release()
+        super.onCleared()
+    }
+}

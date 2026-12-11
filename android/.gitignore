@@ -1,13 +1,15 @@
-# Go build outputs
-/vrplayer
-*.exe
-*.test
-*.prof
-
-# Android build outputs
 *.apk
 *.aab
-*.aar
-*.so
-*.idsig
-.temp/
+*.ap_
+*.dex
+*.jks
+*.keystore
+keystore.properties
+.gradle/
+local.properties
+build/
+app/build/
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
