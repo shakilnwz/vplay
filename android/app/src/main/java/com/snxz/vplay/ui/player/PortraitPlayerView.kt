@@ -45,7 +45,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -67,10 +66,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.snxz.vplay.data.VideoItem
-import com.snxz.vplay.data.VideoLibraryUtils
 import com.snxz.vplay.model.PortraitScaleMode
 import com.snxz.vplay.player.ExoPlayerController
+import com.snxz.vplay.player.PlaybackPositionState
 import com.snxz.vplay.player.PlaybackUiState
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -79,6 +79,7 @@ fun PortraitPlayerView(
     exoController: ExoPlayerController,
     video: VideoItem?,
     playbackState: PlaybackUiState,
+    positionStateFlow: StateFlow<PlaybackPositionState>,
     scaleMode: PortraitScaleMode,
     hudVisible: Boolean,
     isUiLocked: Boolean,
@@ -406,55 +407,11 @@ fun PortraitPlayerView(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
-                        var isScrubbing by remember { mutableStateOf(false) }
-                        var scrubFraction by remember { mutableFloatStateOf(0f) }
-
-                        val durationMs = playbackState.durationMs.coerceAtLeast(0L)
-                        val displayPos = if (isScrubbing && durationMs > 0L) {
-                            (scrubFraction * durationMs).toLong()
-                        } else {
-                            playbackState.positionMs
-                        }
-                        val sliderVal = if (isScrubbing) {
-                            scrubFraction
-                        } else if (durationMs > 0L) {
-                            (playbackState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = VideoLibraryUtils.formatDuration(displayPos),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Slider(
-                                value = sliderVal,
-                                onValueChange = {
-                                    isScrubbing = true
-                                    scrubFraction = it
-                                    onInteract()
-                                },
-                                onValueChangeFinished = {
-                                    if (durationMs > 0L) {
-                                        onSeekTo((scrubFraction * durationMs).toLong())
-                                    }
-                                    isScrubbing = false
-                                    onInteract()
-                                },
-                                enabled = durationMs > 0L,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = VideoLibraryUtils.formatDuration(durationMs),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        PlaybackScrubber(
+                            positionStateFlow = positionStateFlow,
+                            onInteract = onInteract,
+                            onSeekTo = onSeekTo
+                        )
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

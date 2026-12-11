@@ -18,7 +18,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -40,6 +43,7 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
     )
 
     val playbackState: StateFlow<PlaybackUiState> = exoController.state
+    val positionState: StateFlow<PlaybackPositionState> = exoController.positionState
 
     private val _playlist = MutableStateFlow<List<VideoItem>>(emptyList())
     val playlist: StateFlow<List<VideoItem>> = _playlist.asStateFlow()
@@ -79,6 +83,7 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private var seekHideJob: Job? = null
     private var resumeHideJob: Job? = null
     private var progressSaveJob: Job? = null
+    private var loadJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -88,16 +93,25 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         viewModelScope.launch {
-            playbackState.collect { state ->
-                if (state.isPlaying) {
-                    scheduleHudAutoHide()
-                } else {
-                    hudAutoHideJob?.cancel()
-                    _hudVisible.value = true
+            playbackState
+                .map { it.isPlaying }
+                .distinctUntilChanged()
+                .collect { isPlaying ->
+                    if (isPlaying) {
+                        scheduleHudAutoHide()
+                    } else {
+                        hudAutoHideJob?.cancel()
+                        _hudVisible.value = true
+                    }
                 }
-            }
         }
-        startPeriodicProgressSaver()
+        viewModelScope.launch {
+            combine(_hudVisible, _isUiLocked) { visible, locked -> visible && !locked }
+                .distinctUntilChanged()
+                .collect { hudShown ->
+                    exoController.setPositionPollingEnabled(hudShown)
+                }
+        }
     }
 
     fun openPlaylist(videos: List<VideoItem>, startIndex: Int) {
@@ -106,7 +120,28 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
         saveCurrentProgressSync()
 
         _playlist.value = videos
+        startPeriodicProgressSaver()
         loadIndex(safeIdx)
+    }
+
+    fun closePlayer() {
+        saveCurrentProgressSync()
+        loadJob?.cancel()
+        loadJob = null
+        hudAutoHideJob?.cancel()
+        fovHideJob?.cancel()
+        seekHideJob?.cancel()
+        resumeHideJob?.cancel()
+        progressSaveJob?.cancel()
+        progressSaveJob = null
+        exoController.stopAndClear()
+        _currentVideo.value = null
+        _currentIndex.value = -1
+        _playlist.value = emptyList()
+        _resumedFromMs.value = null
+        _fovDisplayDeg.value = null
+        _seekFeedback.value = null
+        _isUiLocked.value = false
     }
 
     fun playNext() {
@@ -326,7 +361,8 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _resumedFromMs.value = null
         showHud()
 
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             val savedMap = preferencesRepository.resumePositionsFlow.first()
             val savedPos = savedMap[video.uri.toString()] ?: 0L
             val resumeStart = if (savedPos >= 5_000L) savedPos else 0L
@@ -369,6 +405,12 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     override fun onCleared() {
         saveCurrentProgressSync()
+        loadJob?.cancel()
+        hudAutoHideJob?.cancel()
+        fovHideJob?.cancel()
+        seekHideJob?.cancel()
+        resumeHideJob?.cancel()
+        progressSaveJob?.cancel()
         exoController.release()
         super.onCleared()
     }

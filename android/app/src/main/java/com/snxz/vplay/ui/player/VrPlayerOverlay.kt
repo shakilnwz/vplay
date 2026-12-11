@@ -64,6 +64,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -84,7 +85,9 @@ import com.snxz.vplay.model.PlayerSettings
 import com.snxz.vplay.model.SbsFormat
 import com.snxz.vplay.model.SharpnessPreset
 import com.snxz.vplay.model.ViewMode
+import com.snxz.vplay.player.PlaybackPositionState
 import com.snxz.vplay.player.PlaybackUiState
+import kotlinx.coroutines.flow.StateFlow
 
 private val PLAYBACK_SPEEDS = listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
@@ -94,6 +97,7 @@ fun VrPlayerOverlay(
     visible: Boolean,
     video: VideoItem?,
     playbackState: PlaybackUiState,
+    positionStateFlow: StateFlow<PlaybackPositionState>,
     settings: PlayerSettings,
     gyroEnabled: Boolean,
     gyroAvailable: Boolean,
@@ -241,59 +245,12 @@ fun VrPlayerOverlay(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
-                    // Scrubber
-                    var isScrubbing by remember { mutableStateOf(false) }
-                    var scrubFraction by remember { mutableFloatStateOf(0f) }
-
-                    val durationMs = playbackState.durationMs.coerceAtLeast(0L)
-                    val displayPosMs = if (isScrubbing && durationMs > 0L) {
-                        (scrubFraction * durationMs).toLong()
-                    } else {
-                        playbackState.positionMs
-                    }
-                    val sliderValue = if (isScrubbing) {
-                        scrubFraction
-                    } else if (durationMs > 0L) {
-                        (playbackState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = VideoLibraryUtils.formatDuration(displayPosMs),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Slider(
-                            value = sliderValue,
-                            onValueChange = { frac ->
-                                isScrubbing = true
-                                scrubFraction = frac
-                                onInteract()
-                            },
-                            onValueChangeFinished = {
-                                if (durationMs > 0L) {
-                                    onSeekTo((scrubFraction * durationMs).toLong())
-                                }
-                                isScrubbing = false
-                                onInteract()
-                            },
-                            enabled = durationMs > 0L,
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        Text(
-                            text = VideoLibraryUtils.formatDuration(durationMs),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    // Scrubber (isolated so 250ms ticks do not recompose the rest of the HUD)
+                    PlaybackScrubber(
+                        positionStateFlow = positionStateFlow,
+                        onInteract = onInteract,
+                        onSeekTo = onSeekTo
+                    )
 
                     // Transport row
                     Row(
@@ -865,5 +822,66 @@ private fun VrOptionsBottomSheet(
 
             Spacer(modifier = Modifier.height(4.dp))
         }
+    }
+}
+
+@Composable
+internal fun PlaybackScrubber(
+    positionStateFlow: StateFlow<PlaybackPositionState>,
+    onInteract: () -> Unit,
+    onSeekTo: (Long) -> Unit
+) {
+    val positionState by positionStateFlow.collectAsState()
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+
+    val durationMs = positionState.durationMs.coerceAtLeast(0L)
+    val displayPosMs = if (isScrubbing && durationMs > 0L) {
+        (scrubFraction * durationMs).toLong()
+    } else {
+        positionState.positionMs
+    }
+    val sliderValue = if (isScrubbing) {
+        scrubFraction
+    } else if (durationMs > 0L) {
+        (positionState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = VideoLibraryUtils.formatDuration(displayPosMs),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Slider(
+            value = sliderValue,
+            onValueChange = { frac ->
+                isScrubbing = true
+                scrubFraction = frac
+                onInteract()
+            },
+            onValueChangeFinished = {
+                if (durationMs > 0L) {
+                    onSeekTo((scrubFraction * durationMs).toLong())
+                }
+                isScrubbing = false
+                onInteract()
+            },
+            enabled = durationMs > 0L,
+            modifier = Modifier.weight(1f)
+        )
+
+        Text(
+            text = VideoLibraryUtils.formatDuration(durationMs),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }

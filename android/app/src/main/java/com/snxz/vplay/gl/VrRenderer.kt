@@ -6,7 +6,9 @@ import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
 import android.view.Surface
 import com.snxz.vplay.model.SbsFormat
 import com.snxz.vplay.model.ViewMode
@@ -44,6 +46,7 @@ class VrRenderer(
         set(value) {
             if (field != value) {
                 field = value
+                uvTransformDirty = true
                 if (viewMode == ViewMode.FLAT) {
                     meshDirty = true
                 }
@@ -55,6 +58,7 @@ class VrRenderer(
         set(value) {
             if (field != value) {
                 field = value
+                uvTransformDirty = true
                 if (viewMode == ViewMode.FLAT && isSbs) {
                     meshDirty = true
                 }
@@ -63,12 +67,19 @@ class VrRenderer(
 
     @Volatile
     var invertStereo: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                uvTransformDirty = true
+            }
+        }
 
     @Volatile
     var videoWidth: Int = 0
         set(value) {
             if (field != value) {
                 field = value
+                uvTransformDirty = true
                 if (viewMode == ViewMode.FLAT) {
                     meshDirty = true
                 }
@@ -80,6 +91,7 @@ class VrRenderer(
         set(value) {
             if (field != value) {
                 field = value
+                uvTransformDirty = true
                 if (viewMode == ViewMode.FLAT) {
                     meshDirty = true
                 }
@@ -96,12 +108,18 @@ class VrRenderer(
     private var meshDirty: Boolean = true
 
     @Volatile
+    private var uvTransformDirty: Boolean = true
+
+    @Volatile
     private var frameAvailable: Boolean = false
 
     private var shader: VrShader? = null
     private var oesTextureId: Int = 0
     private var surfaceTexture: SurfaceTexture? = null
     private var videoSurface: Surface? = null
+    private var frameThread: HandlerThread? = null
+    private var frameHandler: Handler? = null
+    private val uvTransform = VrUvTransform()
 
     private var vboId: Int = 0
     private var iboId: Int = 0
@@ -161,20 +179,27 @@ class VrRenderer(
         iboId = buffers[1]
 
         synchronized(stateLock) {
+            surfaceTexture?.setOnFrameAvailableListener(null)
             videoSurface?.release()
+            videoSurface = null
             surfaceTexture?.release()
+            surfaceTexture = null
 
             val st = SurfaceTexture(oesTextureId).apply {
-                setOnFrameAvailableListener {
-                    frameAvailable = true
-                    requestRenderCallback?.invoke()
-                }
+                setOnFrameAvailableListener(
+                    {
+                        frameAvailable = true
+                        requestRenderCallback?.invoke()
+                    },
+                    ensureFrameHandlerLocked()
+                )
             }
             val surface = Surface(st)
             surfaceTexture = st
             videoSurface = surface
             frameAvailable = false
             meshDirty = true
+            uvTransformDirty = true
             lastFrameTimeNs = System.nanoTime()
 
             mainHandler.post {
@@ -203,6 +228,7 @@ class VrRenderer(
                 runCatching {
                     surfaceTexture?.updateTexImage()
                     surfaceTexture?.getTransformMatrix(stMatrix)
+                    uvTransformDirty = true
                 }
             }
         }
@@ -228,37 +254,63 @@ class VrRenderer(
         cameraController.buildViewMatrix(viewMatrix)
         Matrix.multiplyMM(mvpMatrix, 0, projectionMatrix, 0, viewMatrix, 0)
 
-        GLES30.glUseProgram(activeShader.programId)
+        if (uvTransformDirty) {
+            uvTransformDirty = false
+            uvTransform.compute(
+                stMatrix = stMatrix,
+                isSbs = isSbs,
+                sbsFormat = sbsFormat,
+                invertStereo = invertStereo,
+                videoWidth = videoWidth,
+                videoHeight = videoHeight
+            )
+        }
+
+        val sharp = sharpness.coerceIn(0f, 1f)
+        val vivid = vividColor
+        val useEnhanced = sharp > 0.01f || vivid
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
-        GLES30.glUniform1i(activeShader.uTextureLoc, 0)
-        GLES30.glUniformMatrix4fv(activeShader.uMvpMatrixLoc, 1, false, mvpMatrix, 0)
-        GLES30.glUniformMatrix4fv(activeShader.uTexMatrixLoc, 1, false, stMatrix, 0)
 
-        val sbsActive = isSbs
-        val format = sbsFormat
-        GLES30.glUniform1f(activeShader.uIsSbsLoc, if (sbsActive) 1f else 0f)
-        GLES30.glUniform1f(
-            activeShader.uSbsFormatLoc,
-            if (format == SbsFormat.HORIZONTAL) 0f else 1f
-        )
-        GLES30.glUniform1f(activeShader.uInvertStereoLoc, if (invertStereo) 1f else 0f)
-
-        val rawW = if (videoWidth > 0) videoWidth.toFloat() else 1920f
-        val rawH = if (videoHeight > 0) videoHeight.toFloat() else 1080f
-        val eyeW = if (sbsActive && format == SbsFormat.HORIZONTAL) (rawW * 0.5f).coerceAtLeast(1f) else rawW
-        val eyeH = if (sbsActive && format == SbsFormat.VERTICAL) (rawH * 0.5f).coerceAtLeast(1f) else rawH
-        GLES30.glUniform2f(activeShader.uEyeTexelSizeLoc, 1f / eyeW, 1f / eyeH)
-        GLES30.glUniform1f(activeShader.uSharpnessLoc, sharpness.coerceIn(0f, 1f))
-        GLES30.glUniform1f(activeShader.uVividColorLoc, if (vividColor) 1f else 0f)
+        if (useEnhanced) {
+            GLES30.glUseProgram(activeShader.enhancedProgramId)
+            GLES30.glUniform1i(activeShader.enhTextureLoc, 0)
+            GLES30.glUniformMatrix4fv(activeShader.enhMvpMatrixLoc, 1, false, mvpMatrix, 0)
+            GLES30.glUniform4f(
+                activeShader.enhUvBasisLoc,
+                uvTransform.basis0X,
+                uvTransform.basis0Y,
+                uvTransform.basis1X,
+                uvTransform.basis1Y
+            )
+            GLES30.glUniform2f(activeShader.enhUvOffsetLoc, uvTransform.offsetX, uvTransform.offsetY)
+            GLES30.glUniform2f(activeShader.enhStepXLoc, uvTransform.stepXX, uvTransform.stepXY)
+            GLES30.glUniform2f(activeShader.enhStepYLoc, uvTransform.stepYX, uvTransform.stepYY)
+            GLES30.glUniform2f(activeShader.enhUvMinLoc, uvTransform.uvMinX, uvTransform.uvMinY)
+            GLES30.glUniform2f(activeShader.enhUvMaxLoc, uvTransform.uvMaxX, uvTransform.uvMaxY)
+            GLES30.glUniform1f(activeShader.enhSharpnessLoc, sharp)
+            GLES30.glUniform1f(activeShader.enhVividColorLoc, if (vivid) 1f else 0f)
+        } else {
+            GLES30.glUseProgram(activeShader.passthroughProgramId)
+            GLES30.glUniform1i(activeShader.passTextureLoc, 0)
+            GLES30.glUniformMatrix4fv(activeShader.passMvpMatrixLoc, 1, false, mvpMatrix, 0)
+            GLES30.glUniform4f(
+                activeShader.passUvBasisLoc,
+                uvTransform.basis0X,
+                uvTransform.basis0Y,
+                uvTransform.basis1X,
+                uvTransform.basis1Y
+            )
+            GLES30.glUniform2f(activeShader.passUvOffsetLoc, uvTransform.offsetX, uvTransform.offsetY)
+        }
 
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboId)
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, iboId)
 
-        GLES30.glEnableVertexAttribArray(activeShader.aPositionLoc)
+        GLES30.glEnableVertexAttribArray(VrShader.POSITION_LOC)
         GLES30.glVertexAttribPointer(
-            activeShader.aPositionLoc,
+            VrShader.POSITION_LOC,
             VrMesh.POSITION_SIZE,
             GLES30.GL_FLOAT,
             false,
@@ -266,9 +318,9 @@ class VrRenderer(
             0
         )
 
-        GLES30.glEnableVertexAttribArray(activeShader.aTexCoordLoc)
+        GLES30.glEnableVertexAttribArray(VrShader.TEXCOORD_LOC)
         GLES30.glVertexAttribPointer(
-            activeShader.aTexCoordLoc,
+            VrShader.TEXCOORD_LOC,
             VrMesh.UV_SIZE,
             GLES30.GL_FLOAT,
             false,
@@ -278,8 +330,8 @@ class VrRenderer(
 
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
 
-        GLES30.glDisableVertexAttribArray(activeShader.aPositionLoc)
-        GLES30.glDisableVertexAttribArray(activeShader.aTexCoordLoc)
+        GLES30.glDisableVertexAttribArray(VrShader.POSITION_LOC)
+        GLES30.glDisableVertexAttribArray(VrShader.TEXCOORD_LOC)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
 
@@ -290,11 +342,30 @@ class VrRenderer(
 
     fun release() {
         synchronized(stateLock) {
+            surfaceTexture?.setOnFrameAvailableListener(null)
             videoSurface?.release()
             videoSurface = null
             surfaceTexture?.release()
             surfaceTexture = null
+            frameThread?.quitSafely()
+            frameThread = null
+            frameHandler = null
         }
+    }
+
+    private fun ensureFrameHandlerLocked(): Handler {
+        val existingThread = frameThread
+        val existingHandler = frameHandler
+        if (existingThread != null && existingThread.isAlive && existingHandler != null) {
+            return existingHandler
+        }
+        val thread = HandlerThread("VPlay-FrameAvailable", Process.THREAD_PRIORITY_DISPLAY).apply {
+            start()
+        }
+        val handler = Handler(thread.looper)
+        frameThread = thread
+        frameHandler = handler
+        return handler
     }
 
     private fun uploadCurrentMesh() {

@@ -40,9 +40,6 @@ import kotlinx.coroutines.launch
 data class PlaybackUiState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
-    val positionMs: Long = 0L,
-    val durationMs: Long = 0L,
-    val bufferedPositionMs: Long = 0L,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
     val errorMessage: String? = null,
@@ -61,6 +58,12 @@ data class PlaybackUiState(
             16f / 9f
         }
 }
+
+data class PlaybackPositionState(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L
+)
 
 @OptIn(UnstableApi::class)
 private class DynamicVideoMediaCodecSelector : MediaCodecSelector {
@@ -114,6 +117,12 @@ class ExoPlayerController(context: Context) {
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
+    private val _positionState = MutableStateFlow(PlaybackPositionState())
+    val positionState: StateFlow<PlaybackPositionState> = _positionState.asStateFlow()
+
+    @Volatile
+    private var isPositionPollingEnabled: Boolean = true
+
     private val trackSelector = DefaultTrackSelector(appContext).apply {
         setParameters(
             buildUponParameters()
@@ -123,8 +132,9 @@ class ExoPlayerController(context: Context) {
     }
 
     private val loadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
-        .setPrioritizeTimeOverSizeThresholds(true)
+        .setBufferDurationsMs(8_000, 20_000, 750, 1_500)
+        .setTargetBufferBytes(64 * 1024 * 1024)
+        .setPrioritizeTimeOverSizeThresholds(false)
         .build()
 
     private val renderersFactory = DefaultRenderersFactory(appContext)
@@ -178,27 +188,20 @@ class ExoPlayerController(context: Context) {
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            _state.update {
-                it.copy(
-                    isPlaying = isPlaying,
-                    positionMs = player.currentPosition.coerceAtLeast(0L),
-                    durationMs = player.duration.takeIf { d -> d != C.TIME_UNSET } ?: it.durationMs
-                )
-            }
-            if (isPlaying) startPolling() else stopPolling()
+            _state.update { it.copy(isPlaying = isPlaying) }
+            syncPositionState()
+            if (isPlaying && isPositionPollingEnabled) startPolling() else stopPolling()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val buffering = playbackState == Player.STATE_BUFFERING
-            val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: _state.value.durationMs
             _state.update {
                 it.copy(
                     isBuffering = buffering,
-                    durationMs = duration,
-                    bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L),
                     errorMessage = if (playbackState == Player.STATE_READY) null else it.errorMessage
                 )
             }
+            syncPositionState()
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -274,12 +277,11 @@ class ExoPlayerController(context: Context) {
     fun load(uri: Uri, startPositionMs: Long = 0L) {
         currentUri = uri
         dynamicCodecSelector.autoSoftwareFallback = false
+        val startPos = startPositionMs.coerceAtLeast(0L)
         _state.update {
             it.copy(
                 isBuffering = true,
                 errorMessage = null,
-                positionMs = startPositionMs.coerceAtLeast(0L),
-                durationMs = 0L,
                 videoWidth = 0,
                 videoHeight = 0,
                 activeDecoderName = null,
@@ -287,8 +289,13 @@ class ExoPlayerController(context: Context) {
                 autoFallbackActive = false
             )
         }
+        _positionState.value = PlaybackPositionState(
+            positionMs = startPos,
+            durationMs = 0L,
+            bufferedPositionMs = 0L
+        )
         val mediaItem = MediaItem.fromUri(uri)
-        player.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
+        player.setMediaItem(mediaItem, startPos)
         player.prepare()
         player.playWhenReady = true
     }
@@ -360,11 +367,24 @@ class ExoPlayerController(context: Context) {
         }
     }
 
+    fun setPositionPollingEnabled(enabled: Boolean) {
+        if (isPositionPollingEnabled == enabled) return
+        isPositionPollingEnabled = enabled
+        if (enabled) {
+            syncPositionState()
+            if (player.isPlaying) {
+                startPolling()
+            }
+        } else {
+            stopPolling()
+        }
+    }
+
     fun seekTo(positionMs: Long) {
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: Long.MAX_VALUE
         val clamped = positionMs.coerceIn(0L, duration)
         player.seekTo(clamped)
-        _state.update { it.copy(positionMs = clamped) }
+        _positionState.update { it.copy(positionMs = clamped) }
     }
 
     fun seekBy(deltaMs: Long) {
@@ -406,6 +426,28 @@ class ExoPlayerController(context: Context) {
 
     fun durationMs(): Long = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
 
+    fun stopAndClear() {
+        stopPolling()
+        currentUri = null
+        dynamicCodecSelector.autoSoftwareFallback = false
+        player.stop()
+        player.clearMediaItems()
+        player.clearVideoSurface()
+        _state.update {
+            it.copy(
+                isPlaying = false,
+                isBuffering = false,
+                videoWidth = 0,
+                videoHeight = 0,
+                errorMessage = null,
+                activeDecoderName = null,
+                isUsingSoftwareDecoder = false,
+                autoFallbackActive = false
+            )
+        }
+        _positionState.value = PlaybackPositionState()
+    }
+
     fun release() {
         stopPolling()
         scope.cancel()
@@ -415,19 +457,23 @@ class ExoPlayerController(context: Context) {
         player.release()
     }
 
+    private fun syncPositionState() {
+        val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: _positionState.value.durationMs
+        _positionState.update {
+            it.copy(
+                positionMs = player.currentPosition.coerceAtLeast(0L),
+                durationMs = dur,
+                bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L)
+            )
+        }
+    }
+
     private fun startPolling() {
-        if (positionPollJob?.isActive == true) return
+        if (!isPositionPollingEnabled || positionPollJob?.isActive == true) return
         positionPollJob = scope.launch {
-            while (isActive) {
-                val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: _state.value.durationMs
-                _state.update {
-                    it.copy(
-                        positionMs = player.currentPosition.coerceAtLeast(0L),
-                        durationMs = dur,
-                        bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L)
-                    )
-                }
-                delay(200L)
+            while (isActive && isPositionPollingEnabled) {
+                syncPositionState()
+                delay(250L)
             }
         }
     }

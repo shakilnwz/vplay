@@ -100,9 +100,16 @@ fun PlayerScreen(
     var glError by remember { mutableStateOf<String?>(null) }
 
     val handleExit = {
-        viewModel.saveCurrentProgressSync()
-        viewModel.exoController.pause()
+        viewModel.closePlayer()
         onBack()
+    }
+
+    DisposableEffect(activity) {
+        onDispose {
+            if (activity?.isChangingConfigurations != true) {
+                viewModel.closePlayer()
+            }
+        }
     }
 
     BackHandler(onBack = {
@@ -246,6 +253,7 @@ fun PlayerScreen(
                     visible = hudVisible && !isUiLocked,
                     video = currentVideo,
                     playbackState = playbackState,
+                    positionStateFlow = viewModel.positionState,
                     settings = settings,
                     gyroEnabled = gyroEnabled,
                     gyroAvailable = gyroTracker.isAvailable,
@@ -285,6 +293,7 @@ fun PlayerScreen(
                     exoController = viewModel.exoController,
                     video = currentVideo,
                     playbackState = playbackState,
+                    positionStateFlow = viewModel.positionState,
                     scaleMode = portraitScaleMode,
                     hudVisible = hudVisible,
                     isUiLocked = isUiLocked,
