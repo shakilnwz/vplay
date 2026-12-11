@@ -34,8 +34,8 @@ object VrMesh {
      */
     fun createSphere360(
         radius: Float = 10f,
-        stacks: Int = 72,
-        slices: Int = 128
+        stacks: Int = 56,
+        slices: Int = 96
     ): MeshData {
         return createSphericalPatch(
             radius = radius,
@@ -51,8 +51,8 @@ object VrMesh {
      */
     fun createDome180(
         radius: Float = 10f,
-        stacks: Int = 72,
-        slices: Int = 96
+        stacks: Int = 56,
+        slices: Int = 72
     ): MeshData {
         return createSphericalPatch(
             radius = radius,

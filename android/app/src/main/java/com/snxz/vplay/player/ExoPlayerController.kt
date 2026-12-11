@@ -3,10 +3,10 @@ package com.snxz.vplay.player
 import android.content.Context
 import android.net.Uri
 import android.view.Surface
-import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -15,9 +15,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderCounters
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -42,6 +44,7 @@ data class PlaybackUiState(
     val isBuffering: Boolean = false,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    val videoFrameRate: Float = 0f,
     val errorMessage: String? = null,
     val isMuted: Boolean = false,
     val volume: Float = 1f,
@@ -111,6 +114,7 @@ class ExoPlayerController(context: Context) {
     private var positionPollJob: Job? = null
     private var preMuteVolume: Float = 1f
     private var currentUri: Uri? = null
+    private var currentPlaylistUris: List<Uri> = emptyList()
 
     private val dynamicCodecSelector = DynamicVideoMediaCodecSelector()
 
@@ -147,6 +151,8 @@ class ExoPlayerController(context: Context) {
         .setLoadControl(loadControl)
         .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
         .setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+        .setHandleAudioBecomingNoisy(true)
+        .setWakeMode(C.WAKE_MODE_LOCAL)
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -176,12 +182,24 @@ class ExoPlayerController(context: Context) {
             }
         }
 
+        override fun onVideoInputFormatChanged(
+            eventTime: AnalyticsListener.EventTime,
+            format: Format,
+            decoderReuseEvaluation: DecoderReuseEvaluation?
+        ) {
+            val fps = if (format.frameRate > 0f) format.frameRate else 0f
+            _state.update { it.copy(videoFrameRate = fps) }
+        }
+
         override fun onVideoDisabled(
             eventTime: AnalyticsListener.EventTime,
             decoderCounters: DecoderCounters
         ) {
             _state.update {
-                it.copy(activeDecoderName = null)
+                it.copy(
+                    activeDecoderName = null,
+                    videoFrameRate = 0f
+                )
             }
         }
     }
@@ -246,10 +264,7 @@ class ExoPlayerController(context: Context) {
                         isUsingSoftwareDecoder = true
                     )
                 }
-                player.stop()
-                player.setMediaItem(MediaItem.fromUri(uri), resumePos)
-                player.prepare()
-                player.playWhenReady = true
+                reloadCurrentMediaItem(resumePos, wasPlaying = true)
                 return
             }
 
@@ -275,29 +290,40 @@ class ExoPlayerController(context: Context) {
     }
 
     fun load(uri: Uri, startPositionMs: Long = 0L) {
-        currentUri = uri
-        dynamicCodecSelector.autoSoftwareFallback = false
+        loadPlaylist(listOf(uri), 0, startPositionMs)
+    }
+
+    fun loadPlaylist(uris: List<Uri>, startIndex: Int, startPositionMs: Long = 0L) {
+        if (uris.isEmpty()) return
+        val safeIndex = startIndex.coerceIn(0, uris.lastIndex)
         val startPos = startPositionMs.coerceAtLeast(0L)
-        _state.update {
-            it.copy(
-                isBuffering = true,
-                errorMessage = null,
-                videoWidth = 0,
-                videoHeight = 0,
-                activeDecoderName = null,
-                isUsingSoftwareDecoder = dynamicCodecSelector.decoderMode == DecoderMode.SOFTWARE,
-                autoFallbackActive = false
-            )
-        }
-        _positionState.value = PlaybackPositionState(
-            positionMs = startPos,
-            durationMs = 0L,
-            bufferedPositionMs = 0L
-        )
-        val mediaItem = MediaItem.fromUri(uri)
-        player.setMediaItem(mediaItem, startPos)
+        currentPlaylistUris = uris
+        currentUri = uris[safeIndex]
+        dynamicCodecSelector.autoSoftwareFallback = false
+        resetStateForNewItem(startPos)
+        player.setSeekParameters(SeekParameters.EXACT)
+        player.setMediaItems(uris.map { MediaItem.fromUri(it) }, safeIndex, startPos)
         player.prepare()
         player.playWhenReady = true
+    }
+
+    fun seekToPlaylistIndex(index: Int, startPositionMs: Long = 0L) {
+        val uris = currentPlaylistUris
+        if (index !in uris.indices) return
+        val startPos = startPositionMs.coerceAtLeast(0L)
+        currentUri = uris[index]
+        dynamicCodecSelector.autoSoftwareFallback = false
+        resetStateForNewItem(startPos)
+        player.setSeekParameters(SeekParameters.EXACT)
+        if (player.mediaItemCount == uris.size &&
+            player.playerError == null &&
+            player.playbackState != Player.STATE_IDLE
+        ) {
+            player.seekTo(index, startPos)
+            player.playWhenReady = true
+        } else {
+            loadPlaylist(uris, index, startPos)
+        }
     }
 
     fun setDecoderMode(mode: DecoderMode, reloadCurrent: Boolean = false) {
@@ -313,7 +339,6 @@ class ExoPlayerController(context: Context) {
             )
         }
         if (reloadCurrent && currentUri != null) {
-            val uri = currentUri ?: return
             val resumePos = player.currentPosition.coerceAtLeast(0L)
             val wasPlaying = player.playWhenReady || player.isPlaying
             _state.update {
@@ -325,24 +350,49 @@ class ExoPlayerController(context: Context) {
                     autoFallbackActive = false
                 )
             }
-            player.stop()
-            player.setMediaItem(MediaItem.fromUri(uri), resumePos)
-            player.prepare()
-            player.playWhenReady = wasPlaying
+            reloadCurrentMediaItem(resumePos, wasPlaying)
         }
+    }
+
+    private fun resetStateForNewItem(startPos: Long) {
+        _state.update {
+            it.copy(
+                isBuffering = true,
+                errorMessage = null,
+                videoWidth = 0,
+                videoHeight = 0,
+                videoFrameRate = 0f,
+                activeDecoderName = null,
+                isUsingSoftwareDecoder = dynamicCodecSelector.decoderMode == DecoderMode.SOFTWARE,
+                autoFallbackActive = false
+            )
+        }
+        _positionState.value = PlaybackPositionState(
+            positionMs = startPos,
+            durationMs = 0L,
+            bufferedPositionMs = 0L
+        )
+    }
+
+    private fun reloadCurrentMediaItem(resumePosMs: Long, wasPlaying: Boolean) {
+        val uris = currentPlaylistUris
+        val idx = player.currentMediaItemIndex
+        player.stop()
+        player.setSeekParameters(SeekParameters.EXACT)
+        if (uris.isNotEmpty() && idx in uris.indices) {
+            player.setMediaItems(uris.map { MediaItem.fromUri(it) }, idx, resumePosMs)
+        } else {
+            val uri = currentUri ?: return
+            player.setMediaItem(MediaItem.fromUri(uri), resumePosMs)
+        }
+        player.prepare()
+        player.playWhenReady = wasPlaying
     }
 
     fun setVideoSurface(surface: Surface?) {
         player.clearVideoSurface()
         if (surface != null) {
             player.setVideoSurface(surface)
-        }
-    }
-
-    fun setVideoTextureView(textureView: TextureView?) {
-        player.clearVideoSurface()
-        if (textureView != null) {
-            player.setVideoTextureView(textureView)
         }
     }
 
@@ -380,16 +430,17 @@ class ExoPlayerController(context: Context) {
         }
     }
 
-    fun seekTo(positionMs: Long) {
+    fun seekTo(positionMs: Long, fastSeek: Boolean = true) {
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: Long.MAX_VALUE
         val clamped = positionMs.coerceIn(0L, duration)
+        player.setSeekParameters(if (fastSeek) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT)
         player.seekTo(clamped)
         _positionState.update { it.copy(positionMs = clamped) }
     }
 
     fun seekBy(deltaMs: Long) {
         val current = player.currentPosition.coerceAtLeast(0L)
-        seekTo(current + deltaMs)
+        seekTo(current + deltaMs, fastSeek = true)
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -429,6 +480,7 @@ class ExoPlayerController(context: Context) {
     fun stopAndClear() {
         stopPolling()
         currentUri = null
+        currentPlaylistUris = emptyList()
         dynamicCodecSelector.autoSoftwareFallback = false
         player.stop()
         player.clearMediaItems()
@@ -439,6 +491,7 @@ class ExoPlayerController(context: Context) {
                 isBuffering = false,
                 videoWidth = 0,
                 videoHeight = 0,
+                videoFrameRate = 0f,
                 errorMessage = null,
                 activeDecoderName = null,
                 isUsingSoftwareDecoder = false,

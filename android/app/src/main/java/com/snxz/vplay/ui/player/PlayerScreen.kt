@@ -222,12 +222,14 @@ fun PlayerScreen(
                                 gyroTracker.isPausedByUserInteraction = false
                                 gyroTracker.resetReference()
                             }
-                            gyroTracker.onPoseUpdated = { requestRender() }
+                            gyroTracker.onPoseUpdated = { scheduleVsyncRender() }
                             glSurfaceViewRef = this
                         }
                     },
                     update = { glView ->
                         glView.isUiLocked = isUiLocked
+                        glView.setGyroActive(gyroEnabled)
+                        glView.updateVideoFrameRate(playbackState.videoFrameRate)
                         glView.updateSettings(
                             viewMode = settings.viewMode,
                             isSbs = settings.isSbs,
@@ -263,7 +265,7 @@ fun PlayerScreen(
                     onBack = handleExit,
                     onInteract = { viewModel.showHud() },
                     onTogglePlayPause = { viewModel.exoController.togglePlayPause() },
-                    onSeekTo = { viewModel.exoController.seekTo(it) },
+                    onSeekTo = { viewModel.seekTo(it) },
                     onSeekBy = { viewModel.seekByWithFeedback(it) },
                     onPlayPrevious = { viewModel.playPrevious() },
                     onPlayNext = { viewModel.playNext() },
@@ -295,6 +297,8 @@ fun PlayerScreen(
                     playbackState = playbackState,
                     positionStateFlow = viewModel.positionState,
                     scaleMode = portraitScaleMode,
+                    sharpness = settings.sharpness,
+                    vividColor = settings.vividColor,
                     hudVisible = hudVisible,
                     isUiLocked = isUiLocked,
                     currentIndex = currentIndex,
@@ -306,10 +310,11 @@ fun PlayerScreen(
                     onPlayNext = { viewModel.playNext() },
                     onPlayPrevious = { viewModel.playPrevious() },
                     onTogglePlayPause = { viewModel.exoController.togglePlayPause() },
-                    onSeekTo = { viewModel.exoController.seekTo(it) },
+                    onSeekTo = { viewModel.seekTo(it) },
                     onToggleMute = { viewModel.exoController.toggleMute() },
                     onSwitchToVrMode = { viewModel.setPlayerMode(PlayerMode.VR) },
-                    onLockUi = { viewModel.setUiLocked(true) }
+                    onLockUi = { viewModel.setUiLocked(true) },
+                    onRenderError = { msg -> glError = msg }
                 )
             }
 

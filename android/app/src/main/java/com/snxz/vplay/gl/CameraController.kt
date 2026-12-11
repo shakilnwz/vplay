@@ -106,6 +106,37 @@ class CameraController {
 
     @Synchronized
     fun step(dtSec: Float, viewMode: ViewMode) {
+        stepLocked(dtSec, viewMode)
+    }
+
+    @Synchronized
+    fun isSettled(): Boolean = isSettledLocked()
+
+    /**
+     * Advances inertia/damping, builds the column-major view matrix in-place without
+     * allocations, and returns whether the camera has settled under a single lock.
+     */
+    @Synchronized
+    fun stepAndBuildViewMatrix(
+        dtSec: Float,
+        viewMode: ViewMode,
+        outViewMatrix: FloatArray
+    ): Boolean {
+        stepLocked(dtSec, viewMode)
+        buildViewMatrixLocked(outViewMatrix)
+        return isSettledLocked()
+    }
+
+    /**
+     * Builds the OpenGL column-major 4x4 View Matrix = Rz(-roll) * Rx(-pitch) * Ry(-yaw)
+     * with zero heap allocations.
+     */
+    @Synchronized
+    fun buildViewMatrix(outMatrix: FloatArray) {
+        buildViewMatrixLocked(outMatrix)
+    }
+
+    private fun stepLocked(dtSec: Float, viewMode: ViewMode) {
         val dt = dtSec.coerceIn(0f, 0.1f)
         if (dt <= 0f) return
 
@@ -133,8 +164,7 @@ class CameraController {
         if (abs(targetFovDeg - currentFovDeg) < 0.001f) currentFovDeg = targetFovDeg
     }
 
-    @Synchronized
-    fun isSettled(): Boolean {
+    private fun isSettledLocked(): Boolean {
         return abs(velYawDegPerSec) < 0.05f &&
             abs(velPitchDegPerSec) < 0.05f &&
             abs(targetYawDeg - yawDeg) < 0.01f &&
@@ -143,11 +173,7 @@ class CameraController {
             abs(targetFovDeg - currentFovDeg) < 0.01f
     }
 
-    /**
-     * Builds the OpenGL column-major 4x4 View Matrix = Rz(-roll) * Rx(-pitch) * Ry(-yaw).
-     */
-    @Synchronized
-    fun buildViewMatrix(outMatrix: FloatArray) {
+    private fun buildViewMatrixLocked(outMatrix: FloatArray) {
         require(outMatrix.size >= 16)
         val yawRad = -yawDeg * DEG_TO_RAD
         val pitchRad = -pitchDeg * DEG_TO_RAD
@@ -160,28 +186,25 @@ class CameraController {
         val cr = cos(rollRad)
         val sr = sin(rollRad)
 
-        val ry = floatArrayOf(
-            cy, 0f, -sy, 0f,
-            0f, 1f, 0f, 0f,
-            sy, 0f, cy, 0f,
-            0f, 0f, 0f, 1f
-        )
-        val rx = floatArrayOf(
-            1f, 0f, 0f, 0f,
-            0f, cp, sp, 0f,
-            0f, -sp, cp, 0f,
-            0f, 0f, 0f, 1f
-        )
-        val rz = floatArrayOf(
-            cr, sr, 0f, 0f,
-            -sr, cr, 0f, 0f,
-            0f, 0f, 1f, 0f,
-            0f, 0f, 0f, 1f
-        )
+        outMatrix[0] = cr * cy - sr * sp * sy
+        outMatrix[1] = sr * cy + cr * sp * sy
+        outMatrix[2] = -cp * sy
+        outMatrix[3] = 0f
 
-        val rxRy = FloatArray(16)
-        multiplyColumnMajor(rxRy, rx, ry)
-        multiplyColumnMajor(outMatrix, rz, rxRy)
+        outMatrix[4] = -sr * cp
+        outMatrix[5] = cr * cp
+        outMatrix[6] = sp
+        outMatrix[7] = 0f
+
+        outMatrix[8] = cr * sy + sr * sp * cy
+        outMatrix[9] = sr * sy - cr * sp * cy
+        outMatrix[10] = cp * cy
+        outMatrix[11] = 0f
+
+        outMatrix[12] = 0f
+        outMatrix[13] = 0f
+        outMatrix[14] = 0f
+        outMatrix[15] = 1f
     }
 
     private fun captureGyroBase() {

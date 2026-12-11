@@ -1,6 +1,5 @@
 package com.snxz.vplay.ui.player
 
-import android.view.TextureView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,13 +57,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.snxz.vplay.data.VideoItem
+import com.snxz.vplay.gl.PortraitGlSurfaceView
 import com.snxz.vplay.model.PortraitScaleMode
 import com.snxz.vplay.player.ExoPlayerController
 import com.snxz.vplay.player.PlaybackPositionState
@@ -81,6 +82,8 @@ fun PortraitPlayerView(
     playbackState: PlaybackUiState,
     positionStateFlow: StateFlow<PlaybackPositionState>,
     scaleMode: PortraitScaleMode,
+    sharpness: Float,
+    vividColor: Boolean,
     hudVisible: Boolean,
     isUiLocked: Boolean,
     currentIndex: Int,
@@ -95,11 +98,15 @@ fun PortraitPlayerView(
     onSeekTo: (Long) -> Unit,
     onToggleMute: () -> Unit,
     onSwitchToVrMode: () -> Unit,
-    onLockUi: () -> Unit
+    onLockUi: () -> Unit,
+    onRenderError: (String) -> Unit
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var portraitGlViewRef by remember { mutableStateOf<PortraitGlSurfaceView?>(null) }
     var scale by remember(video?.id) { mutableFloatStateOf(1f) }
     var offsetX by remember(video?.id) { mutableFloatStateOf(0f) }
     var offsetY by remember(video?.id) { mutableFloatStateOf(0f) }
+    var isGestureInteracting by remember { mutableStateOf(false) }
 
     LaunchedEffect(scaleMode) {
         when (scaleMode) {
@@ -123,6 +130,20 @@ fun PortraitPlayerView(
     DisposableEffect(Unit) {
         onDispose {
             exoController.clearVideoSurface()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, portraitGlViewRef) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> portraitGlViewRef?.onPause()
+                Lifecycle.Event.ON_RESUME -> portraitGlViewRef?.onResume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -158,9 +179,6 @@ fun PortraitPlayerView(
         val maxPanX = ((baseWpx * scale - containerWpx) / 2f).coerceAtLeast(0f)
         val maxPanY = ((baseHpx * scale - containerHpx) / 2f).coerceAtLeast(0f)
 
-        val displayWdp = with(density) { baseWpx.toDp() }
-        val displayHdp = with(density) { baseHpx.toDp() }
-
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -186,8 +204,9 @@ fun PortraitPlayerView(
                     val swipeThresholdPx = 110f
 
                     awaitEachGesture {
-                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        awaitFirstDown(requireUnconsumed = false)
                         if (isUiLocked) return@awaitEachGesture
+                        isGestureInteracting = true
 
                         var totalDx = 0f
                         var totalDy = 0f
@@ -195,85 +214,105 @@ fun PortraitPlayerView(
                         var isMultiTouch = false
                         var gestureDecided = false
 
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val pressedCount = event.changes.count { it.pressed }
-                            if (pressedCount == 0) break
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount == 0) break
 
-                            if (pressedCount >= 2) {
-                                isMultiTouch = true
-                                gestureDecided = true
-                                val zoom = event.calculateZoom()
-                                val pan = event.calculatePan()
-
-                                val newScale = (scale * zoom).coerceIn(1f, 4f)
-                                val newMaxX = ((baseWpx * newScale - containerWpx) / 2f).coerceAtLeast(0f)
-                                val newMaxY = ((baseHpx * newScale - containerHpx) / 2f).coerceAtLeast(0f)
-
-                                scale = newScale
-                                offsetX = (offsetX + pan.x).coerceIn(-newMaxX, newMaxX)
-                                offsetY = (offsetY + pan.y).coerceIn(-newMaxY, newMaxY)
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                onInteract()
-                            } else if (!isMultiTouch) {
-                                val change = event.changes.firstOrNull() ?: break
-                                val dx = change.position.x - change.previousPosition.x
-                                val dy = change.position.y - change.previousPosition.y
-                                totalDx += dx
-                                totalDy += dy
-
-                                if (!gestureDecided && hypot(totalDx, totalDy) > touchSlop) {
+                                if (pressedCount >= 2) {
+                                    isMultiTouch = true
                                     gestureDecided = true
-                                    isHorizontalPan = abs(totalDx) > abs(totalDy) && maxPanX > 4f
-                                }
+                                    val zoom = event.calculateZoom()
+                                    val pan = event.calculatePan()
 
-                                if (gestureDecided) {
-                                    if (isHorizontalPan || scale > 1.02f) {
-                                        offsetX = (offsetX + dx).coerceIn(-maxPanX, maxPanX)
-                                        if (scale > 1.02f) {
-                                            offsetY = (offsetY + dy).coerceIn(-maxPanY, maxPanY)
+                                    val newScale = (scale * zoom).coerceIn(1f, 4f)
+                                    val newMaxX = ((baseWpx * newScale - containerWpx) / 2f).coerceAtLeast(0f)
+                                    val newMaxY = ((baseHpx * newScale - containerHpx) / 2f).coerceAtLeast(0f)
+
+                                    scale = newScale
+                                    offsetX = (offsetX + pan.x).coerceIn(-newMaxX, newMaxX)
+                                    offsetY = (offsetY + pan.y).coerceIn(-newMaxY, newMaxY)
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    onInteract()
+                                } else if (!isMultiTouch) {
+                                    val change = event.changes.firstOrNull() ?: break
+                                    val dx = change.position.x - change.previousPosition.x
+                                    val dy = change.position.y - change.previousPosition.y
+                                    totalDx += dx
+                                    totalDy += dy
+
+                                    if (!gestureDecided && hypot(totalDx, totalDy) > touchSlop) {
+                                        gestureDecided = true
+                                        isHorizontalPan = abs(totalDx) > abs(totalDy) && maxPanX > 4f
+                                    }
+
+                                    if (gestureDecided) {
+                                        if (isHorizontalPan || scale > 1.02f) {
+                                            offsetX = (offsetX + dx).coerceIn(-maxPanX, maxPanX)
+                                            if (scale > 1.02f) {
+                                                offsetY = (offsetY + dy).coerceIn(-maxPanY, maxPanY)
+                                            }
+                                            if (change.positionChanged()) change.consume()
+                                            onInteract()
+                                        } else {
+                                            // Vertical swipe gesture for next/previous video
+                                            if (change.positionChanged()) change.consume()
                                         }
-                                        if (change.positionChanged()) change.consume()
-                                        onInteract()
-                                    } else {
-                                        // Vertical swipe gesture for next/previous video
-                                        if (change.positionChanged()) change.consume()
                                     }
                                 }
                             }
-                        }
 
-                        if (!isMultiTouch && !isHorizontalPan && gestureDecided) {
-                            val nearHorizontalCenter = abs(offsetX) < 32f || scale <= 1.02f
-                            if (nearHorizontalCenter && abs(totalDy) > swipeThresholdPx && abs(totalDy) > abs(totalDx)) {
-                                if (totalDy < 0f && hasNext) {
-                                    onPlayNext()
-                                } else if (totalDy > 0f && hasPrev) {
-                                    onPlayPrevious()
+                            if (!isMultiTouch && !isHorizontalPan && gestureDecided) {
+                                val nearHorizontalCenter = abs(offsetX) < 32f || scale <= 1.02f
+                                if (nearHorizontalCenter && abs(totalDy) > swipeThresholdPx && abs(totalDy) > abs(totalDx)) {
+                                    if (totalDy < 0f && hasNext) {
+                                        onPlayNext()
+                                    } else if (totalDy > 0f && hasPrev) {
+                                        onPlayPrevious()
+                                    }
                                 }
                             }
+                        } finally {
+                            isGestureInteracting = false
                         }
                     }
                 }
         ) {
             AndroidView(
                 factory = { ctx ->
-                    TextureView(ctx).also { tv ->
-                        exoController.setVideoTextureView(tv)
+                    PortraitGlSurfaceView(
+                        context = ctx,
+                        onSurfaceReady = { surface ->
+                            exoController.setVideoSurface(surface)
+                        },
+                        onRenderError = onRenderError
+                    ).also { glView ->
+                        portraitGlViewRef = glView
                     }
                 },
-                onRelease = {
+                update = { glView ->
+                    glView.updateState(
+                        scaleMode = scaleMode,
+                        zoomScale = scale,
+                        offsetXPx = offsetX,
+                        offsetYPx = offsetY,
+                        videoWidth = playbackState.videoWidth,
+                        videoHeight = playbackState.videoHeight,
+                        sharpness = sharpness,
+                        vividColor = vividColor,
+                        frameRate = playbackState.videoFrameRate,
+                        userInteracting = isGestureInteracting
+                    )
+                },
+                onRelease = { glView ->
+                    if (portraitGlViewRef === glView) {
+                        portraitGlViewRef = null
+                    }
                     exoController.clearVideoSurface()
+                    glView.releaseRenderer()
                 },
-                modifier = Modifier
-                    .width(displayWdp)
-                    .height(displayHdp)
-                    .graphicsLayer {
-                        translationX = offsetX
-                        translationY = offsetY
-                        scaleX = scale
-                        scaleY = scale
-                    }
+                modifier = Modifier.fillMaxSize()
             )
         }
 

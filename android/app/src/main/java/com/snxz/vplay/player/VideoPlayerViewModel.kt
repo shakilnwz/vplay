@@ -20,11 +20,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 data class SeekFeedback(
     val deltaSec: Int,
@@ -84,6 +84,8 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private var resumeHideJob: Job? = null
     private var progressSaveJob: Job? = null
     private var loadJob: Job? = null
+    private var lastSavedUriKey: String? = null
+    private var lastSavedPosMs: Long = -1L
 
     init {
         viewModelScope.launch {
@@ -102,6 +104,7 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     } else {
                         hudAutoHideJob?.cancel()
                         _hudVisible.value = true
+                        saveCurrentProgressSync()
                     }
                 }
         }
@@ -121,7 +124,7 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         _playlist.value = videos
         startPeriodicProgressSaver()
-        loadIndex(safeIdx)
+        loadPlaylistItem(safeIdx, isInitialPlaylistLoad = true)
     }
 
     fun closePlayer() {
@@ -142,6 +145,8 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _fovDisplayDeg.value = null
         _seekFeedback.value = null
         _isUiLocked.value = false
+        lastSavedUriKey = null
+        lastSavedPosMs = -1L
     }
 
     fun playNext() {
@@ -149,7 +154,7 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val next = _currentIndex.value + 1
         if (next in list.indices) {
             saveCurrentProgressSync()
-            loadIndex(next)
+            loadPlaylistItem(next, isInitialPlaylistLoad = false)
         }
     }
 
@@ -158,14 +163,20 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val prev = _currentIndex.value - 1
         if (prev in list.indices) {
             saveCurrentProgressSync()
-            loadIndex(prev)
+            loadPlaylistItem(prev, isInitialPlaylistLoad = false)
         }
     }
 
     fun retry() {
         val video = _currentVideo.value ?: return
         val pos = exoController.currentPositionMs()
-        exoController.load(video.uri, pos)
+        val list = _playlist.value
+        val idx = _currentIndex.value
+        if (list.isNotEmpty() && idx in list.indices) {
+            exoController.loadPlaylist(list.map { it.uri }, idx, pos)
+        } else {
+            exoController.load(video.uri, pos)
+        }
     }
 
     fun retryWithSoftwareDecoder() {
@@ -175,7 +186,9 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun startOver() {
         val video = _currentVideo.value ?: return
         _resumedFromMs.value = null
-        exoController.seekTo(0L)
+        lastSavedUriKey = video.uri.toString()
+        lastSavedPosMs = 0L
+        exoController.seekTo(0L, fastSeek = false)
         viewModelScope.launch {
             preferencesRepository.clearResumePosition(video.uri.toString())
         }
@@ -324,8 +337,15 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun seekTo(positionMs: Long) {
+        exoController.seekTo(positionMs, fastSeek = true)
+        saveCurrentProgressSync()
+        showHud()
+    }
+
     fun seekByWithFeedback(deltaMs: Long) {
         exoController.seekBy(deltaMs)
+        saveCurrentProgressSync()
         val deltaSec = (deltaMs / 1000L).toInt()
         _seekFeedback.value = SeekFeedback(deltaSec = deltaSec, eventId = System.nanoTime())
         seekHideJob?.cancel()
@@ -348,13 +368,24 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val video = _currentVideo.value ?: return
         val pos = exoController.currentPositionMs()
         val dur = exoController.durationMs()
+        persistResumePosition(video.uri.toString(), pos, dur)
+    }
+
+    private fun persistResumePosition(uriKey: String, pos: Long, dur: Long) {
+        val inResumeRange = pos >= 3_000L && (dur <= 0L || pos < (dur * 0.95).toLong())
+        if (inResumeRange && uriKey == lastSavedUriKey && abs(pos - lastSavedPosMs) < 2_000L) {
+            return
+        }
+        lastSavedUriKey = uriKey
+        lastSavedPosMs = pos
         viewModelScope.launch {
-            preferencesRepository.saveResumePosition(video.uri.toString(), pos, dur)
+            preferencesRepository.saveResumePosition(uriKey, pos, dur)
         }
     }
 
-    private fun loadIndex(index: Int) {
-        val video = _playlist.value.getOrNull(index) ?: return
+    private fun loadPlaylistItem(index: Int, isInitialPlaylistLoad: Boolean) {
+        val list = _playlist.value
+        val video = list.getOrNull(index) ?: return
         _currentIndex.value = index
         _currentVideo.value = video
         _portraitScaleMode.value = PortraitScaleMode.FIT_HEIGHT
@@ -363,10 +394,16 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            val savedMap = preferencesRepository.resumePositionsFlow.first()
-            val savedPos = savedMap[video.uri.toString()] ?: 0L
+            val savedPos = preferencesRepository.getResumePosition(video.uri.toString())
             val resumeStart = if (savedPos >= 5_000L) savedPos else 0L
-            exoController.load(video.uri, resumeStart)
+            lastSavedUriKey = video.uri.toString()
+            lastSavedPosMs = resumeStart
+
+            if (isInitialPlaylistLoad) {
+                exoController.loadPlaylist(list.map { it.uri }, index, resumeStart)
+            } else {
+                exoController.seekToPlaylistIndex(index, resumeStart)
+            }
 
             if (resumeStart >= 5_000L) {
                 _resumedFromMs.value = resumeStart
@@ -392,12 +429,12 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
         progressSaveJob?.cancel()
         progressSaveJob = viewModelScope.launch {
             while (isActive) {
-                delay(5000L)
+                delay(30_000L)
                 val video = _currentVideo.value
                 if (video != null && playbackState.value.isPlaying) {
                     val pos = exoController.currentPositionMs()
                     val dur = exoController.durationMs()
-                    preferencesRepository.saveResumePosition(video.uri.toString(), pos, dur)
+                    persistResumePosition(video.uri.toString(), pos, dur)
                 }
             }
         }

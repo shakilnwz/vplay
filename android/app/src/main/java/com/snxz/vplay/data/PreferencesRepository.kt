@@ -15,11 +15,15 @@ import com.snxz.vplay.model.PlayerSettings
 import com.snxz.vplay.model.SbsFormat
 import com.snxz.vplay.model.ViewMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import org.json.JSONArray
 import org.json.JSONObject
 
 private val Context.vplayDataStore: DataStore<Preferences> by preferencesDataStore(name = "vplay_preferences")
+private val Context.vplayResumeDataStore: DataStore<Preferences> by preferencesDataStore(name = "vplay_resume_positions")
 
 class PreferencesRepository(private val context: Context) {
 
@@ -38,17 +42,18 @@ class PreferencesRepository(private val context: Context) {
         val RESUME_POSITIONS_JSON = stringPreferencesKey("resume_positions_json")
     }
 
-    val settingsFlow: Flow<PlayerSettings> = context.vplayDataStore.data.map { prefs ->
-        readPlayerSettings(prefs)
-    }
+    val settingsFlow: Flow<PlayerSettings> = context.vplayDataStore.data
+        .map { prefs -> readPlayerSettings(prefs) }
+        .distinctUntilChanged()
 
-    val safTreeUrisFlow: Flow<Set<String>> = context.vplayDataStore.data.map { prefs ->
-        prefs[Keys.SAF_TREE_URIS] ?: emptySet()
-    }
+    val safTreeUrisFlow: Flow<Set<String>> = context.vplayDataStore.data
+        .map { prefs -> prefs[Keys.SAF_TREE_URIS] ?: emptySet() }
+        .distinctUntilChanged()
 
-    val resumePositionsFlow: Flow<Map<String, Long>> = context.vplayDataStore.data.map { prefs ->
-        decodeResumePositions(prefs[Keys.RESUME_POSITIONS_JSON])
-    }
+    val resumePositionsFlow: Flow<Map<String, Long>> = context.vplayResumeDataStore.data
+        .onStart { migrateLegacyResumePositionsIfNeeded() }
+        .map { prefs -> decodeResumePositions(prefs[Keys.RESUME_POSITIONS_JSON]) }
+        .distinctUntilChanged()
 
     suspend fun updateSettings(transform: (PlayerSettings) -> PlayerSettings) {
         context.vplayDataStore.edit { prefs ->
@@ -112,8 +117,15 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun getResumePosition(uriKey: String): Long {
+        migrateLegacyResumePositionsIfNeeded()
+        val prefs = context.vplayResumeDataStore.data.first()
+        return decodeResumePositions(prefs[Keys.RESUME_POSITIONS_JSON])[uriKey] ?: 0L
+    }
+
     suspend fun saveResumePosition(uriKey: String, positionMs: Long, durationMs: Long) {
-        context.vplayDataStore.edit { prefs ->
+        migrateLegacyResumePositionsIfNeeded()
+        context.vplayResumeDataStore.edit { prefs ->
             val entries = decodeResumeList(prefs[Keys.RESUME_POSITIONS_JSON]).toMutableList()
             entries.removeAll { it.first == uriKey }
 
@@ -128,11 +140,28 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun clearResumePosition(uriKey: String) {
-        context.vplayDataStore.edit { prefs ->
+        migrateLegacyResumePositionsIfNeeded()
+        context.vplayResumeDataStore.edit { prefs ->
             val entries = decodeResumeList(prefs[Keys.RESUME_POSITIONS_JSON]).toMutableList()
             entries.removeAll { it.first == uriKey }
             prefs[Keys.RESUME_POSITIONS_JSON] = encodeResumeList(entries)
         }
+    }
+
+    private suspend fun migrateLegacyResumePositionsIfNeeded() {
+        if (resumeMigrated) return
+        val legacyRaw = context.vplayDataStore.data.first()[Keys.RESUME_POSITIONS_JSON]
+        if (!legacyRaw.isNullOrBlank()) {
+            context.vplayResumeDataStore.edit { prefs ->
+                if (prefs[Keys.RESUME_POSITIONS_JSON].isNullOrBlank()) {
+                    prefs[Keys.RESUME_POSITIONS_JSON] = legacyRaw
+                }
+            }
+            context.vplayDataStore.edit { prefs ->
+                prefs.remove(Keys.RESUME_POSITIONS_JSON)
+            }
+        }
+        resumeMigrated = true
     }
 
     private fun decodeResumePositions(raw: String?): Map<String, Long> {
@@ -169,5 +198,8 @@ class PreferencesRepository(private val context: Context) {
 
     companion object {
         private const val MAX_RESUME_ENTRIES = 200
+
+        @Volatile
+        private var resumeMigrated = false
     }
 }

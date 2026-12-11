@@ -5,6 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 class CameraControllerTest {
 
@@ -119,5 +122,59 @@ class CameraControllerTest {
         assertFalse(controller.isSettled())
         repeat(200) { controller.step(0.05f, ViewMode.VR360) }
         assertTrue(controller.isSettled())
+    }
+
+    @Test
+    fun buildViewMatrix_matchesExplicitMatrixMultiplicationAcrossAllAxes() {
+        val controller = CameraController()
+        controller.applyGyroDelta(
+            deltaYawDeg = 37f,
+            deltaPitchDeg = -22f,
+            deltaRollDeg = 14f,
+            viewMode = ViewMode.VR360
+        )
+
+        val closedForm = FloatArray(16)
+        var settled = false
+        repeat(200) {
+            settled = controller.stepAndBuildViewMatrix(0.05f, ViewMode.VR360, closedForm)
+        }
+        assertTrue(settled)
+
+        val degToRad = (PI / 180.0).toFloat()
+        val cy = cos(-controller.yawDeg * degToRad)
+        val sy = sin(-controller.yawDeg * degToRad)
+        val cp = cos(-controller.pitchDeg * degToRad)
+        val sp = sin(-controller.pitchDeg * degToRad)
+        val cr = cos(-controller.rollDeg * degToRad)
+        val sr = sin(-controller.rollDeg * degToRad)
+
+        val ry = floatArrayOf(
+            cy, 0f, -sy, 0f,
+            0f, 1f, 0f, 0f,
+            sy, 0f, cy, 0f,
+            0f, 0f, 0f, 1f
+        )
+        val rx = floatArrayOf(
+            1f, 0f, 0f, 0f,
+            0f, cp, sp, 0f,
+            0f, -sp, cp, 0f,
+            0f, 0f, 0f, 1f
+        )
+        val rz = floatArrayOf(
+            cr, sr, 0f, 0f,
+            -sr, cr, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            0f, 0f, 0f, 1f
+        )
+
+        val rxRy = FloatArray(16)
+        val expected = FloatArray(16)
+        CameraController.multiplyColumnMajor(rxRy, rx, ry)
+        CameraController.multiplyColumnMajor(expected, rz, rxRy)
+
+        for (i in 0 until 16) {
+            assertEquals("Mismatch at index $i", expected[i], closedForm[i], 1e-5f)
+        }
     }
 }

@@ -5,8 +5,12 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
+import android.view.Display
 import android.view.Surface
-import android.view.WindowManager
 import com.snxz.vplay.gl.CameraController
 import com.snxz.vplay.model.ViewMode
 import kotlin.math.PI
@@ -21,10 +25,10 @@ class GyroTracker(
 ) : SensorEventListener {
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
-    private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     private val rotationSensor: Sensor? =
-        sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-            ?: sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+        sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
     @Volatile
     var viewMode: ViewMode = ViewMode.VR180
@@ -35,12 +39,35 @@ class GyroTracker(
     @Volatile
     var onPoseUpdated: (() -> Unit)? = null
 
+    @Volatile
     private var isActive = false
+
+    @Volatile
+    private var cachedDisplayRotation: Int = Surface.ROTATION_0
+
     private var hasReference = false
+    private var hasEmittedPose = false
+    private var lastEmittedYawDeg = 0f
+    private var lastEmittedPitchDeg = 0f
+    private var lastEmittedRollDeg = 0f
+
+    private var sensorThread: HandlerThread? = null
+    private var sensorHandler: Handler? = null
+
     private val rawMatrix = FloatArray(9)
     private val remappedMatrix = FloatArray(9)
     private val refMatrix = FloatArray(9)
     private val relMatrix = FloatArray(9)
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                updateDisplayRotation()
+            }
+        }
+    }
 
     val isAvailable: Boolean
         get() = rotationSensor != null
@@ -48,40 +75,58 @@ class GyroTracker(
     fun start() {
         val sensor = rotationSensor ?: return
         if (isActive) return
+
+        val thread = HandlerThread("VPlay-Gyro", Process.THREAD_PRIORITY_MORE_FAVORABLE).apply {
+            start()
+        }
+        val handler = Handler(thread.looper)
+        sensorThread = thread
+        sensorHandler = handler
+
+        updateDisplayRotation()
         hasReference = false
+        hasEmittedPose = false
         cameraController.requestGyroRecalibrate()
-        sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
+        displayManager.registerDisplayListener(displayListener, handler)
+        sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME, handler)
         isActive = true
     }
 
     fun stop() {
         if (!isActive) return
-        sensorManager.unregisterListener(this)
         isActive = false
+        sensorManager.unregisterListener(this)
+        runCatching { displayManager.unregisterDisplayListener(displayListener) }
+        sensorThread?.quitSafely()
+        sensorThread = null
+        sensorHandler = null
         hasReference = false
+        hasEmittedPose = false
     }
 
     fun resetReference() {
         hasReference = false
+        hasEmittedPose = false
         cameraController.requestGyroRecalibrate()
+    }
+
+    private fun updateDisplayRotation() {
+        cachedDisplayRotation = runCatching {
+            displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        }.getOrDefault(Surface.ROTATION_0)
     }
 
     override fun onSensorChanged(event: SensorEvent) {
         if (!isActive || isPausedByUserInteraction) return
-        if (event.sensor.type != Sensor.TYPE_ROTATION_VECTOR &&
-            event.sensor.type != Sensor.TYPE_GAME_ROTATION_VECTOR
+        if (event.sensor.type != Sensor.TYPE_GAME_ROTATION_VECTOR &&
+            event.sensor.type != Sensor.TYPE_ROTATION_VECTOR
         ) {
             return
         }
 
         SensorManager.getRotationMatrixFromVector(rawMatrix, event.values)
 
-        val displayRotation = runCatching {
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.rotation
-        }.getOrDefault(Surface.ROTATION_0)
-
-        when (displayRotation) {
+        when (cachedDisplayRotation) {
             Surface.ROTATION_90 -> SensorManager.remapCoordinateSystem(
                 rawMatrix,
                 SensorManager.AXIS_Y,
@@ -106,6 +151,7 @@ class GyroTracker(
         if (!hasReference) {
             System.arraycopy(remappedMatrix, 0, refMatrix, 0, 9)
             hasReference = true
+            hasEmittedPose = false
             return
         }
 
@@ -134,10 +180,27 @@ class GyroTracker(
             rollRad = 0f
         }
 
+        val yawDeg = yawRad * RAD_TO_DEG
+        val pitchDeg = pitchRad * RAD_TO_DEG
+        val rollDeg = rollRad * RAD_TO_DEG
+
+        if (hasEmittedPose &&
+            abs(yawDeg - lastEmittedYawDeg) < DEADBAND_DEG &&
+            abs(pitchDeg - lastEmittedPitchDeg) < DEADBAND_DEG &&
+            abs(rollDeg - lastEmittedRollDeg) < DEADBAND_DEG
+        ) {
+            return
+        }
+
+        hasEmittedPose = true
+        lastEmittedYawDeg = yawDeg
+        lastEmittedPitchDeg = pitchDeg
+        lastEmittedRollDeg = rollDeg
+
         cameraController.applyGyroDelta(
-            deltaYawDeg = yawRad * RAD_TO_DEG,
-            deltaPitchDeg = pitchRad * RAD_TO_DEG,
-            deltaRollDeg = rollRad * RAD_TO_DEG,
+            deltaYawDeg = yawDeg,
+            deltaPitchDeg = pitchDeg,
+            deltaRollDeg = rollDeg,
             viewMode = viewMode
         )
         onPoseUpdated?.invoke()
@@ -147,5 +210,6 @@ class GyroTracker(
 
     companion object {
         private const val RAD_TO_DEG = (180.0 / PI).toFloat()
+        private const val DEADBAND_DEG = 0.02f
     }
 }

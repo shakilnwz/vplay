@@ -32,12 +32,19 @@ class VrRenderer(
     var requestRenderCallback: (() -> Unit)? = null
 
     @Volatile
+    var requestNextVsyncRenderCallback: (() -> Unit)? = null
+
+    @Volatile
+    var onCameraSettledCallback: (() -> Unit)? = null
+
+    @Volatile
     var viewMode: ViewMode = ViewMode.VR180
         set(value) {
             if (field != value) {
                 field = value
                 cameraController.clampForMode(value)
                 meshDirty = true
+                mvpDirty = true
             }
         }
 
@@ -108,6 +115,9 @@ class VrRenderer(
     private var meshDirty: Boolean = true
 
     @Volatile
+    private var mvpDirty: Boolean = true
+
+    @Volatile
     private var uvTransformDirty: Boolean = true
 
     @Volatile
@@ -121,6 +131,7 @@ class VrRenderer(
     private var frameHandler: Handler? = null
     private val uvTransform = VrUvTransform()
 
+    private var vaoId: Int = 0
     private var vboId: Int = 0
     private var iboId: Int = 0
     private var indexCount: Int = 0
@@ -128,6 +139,10 @@ class VrRenderer(
     private var viewportWidth: Int = 1
     private var viewportHeight: Int = 1
     private var lastFrameTimeNs: Long = 0L
+    private var lastFovDeg: Float = -1f
+    private var lastAspect: Float = -1f
+    private var projDirty: Boolean = true
+    private var wasCameraSettled: Boolean = true
 
     private val projectionMatrix = FloatArray(16)
     private val viewMatrix = FloatArray(16)
@@ -136,7 +151,9 @@ class VrRenderer(
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES30.glClearColor(0f, 0f, 0f, 1f)
-        GLES30.glDisable(GLES30.GL_CULL_FACE)
+        GLES30.glEnable(GLES30.GL_CULL_FACE)
+        GLES30.glCullFace(GLES30.GL_BACK)
+        GLES30.glFrontFace(GLES30.GL_CCW)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
 
         try {
@@ -173,10 +190,20 @@ class VrRenderer(
             GLES30.GL_CLAMP_TO_EDGE
         )
 
+        val vaos = IntArray(1)
+        GLES30.glGenVertexArrays(1, vaos, 0)
+        vaoId = vaos[0]
+
         val buffers = IntArray(2)
         GLES30.glGenBuffers(2, buffers, 0)
         vboId = buffers[0]
         iboId = buffers[1]
+
+        projDirty = true
+        mvpDirty = true
+        lastFovDeg = -1f
+        lastAspect = -1f
+        wasCameraSettled = true
 
         synchronized(stateLock) {
             surfaceTexture?.setOnFrameAvailableListener(null)
@@ -211,6 +238,8 @@ class VrRenderer(
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         viewportWidth = width.coerceAtLeast(1)
         viewportHeight = height.coerceAtLeast(1)
+        projDirty = true
+        mvpDirty = true
         GLES30.glViewport(0, 0, viewportWidth, viewportHeight)
     }
 
@@ -237,22 +266,25 @@ class VrRenderer(
             meshDirty = false
             uploadCurrentMesh()
         }
-        if (indexCount <= 0) return
+        if (indexCount <= 0 || vaoId == 0) return
 
         val mode = viewMode
-        cameraController.step(dtSec, mode)
-
+        val nowSettled = cameraController.stepAndBuildViewMatrix(dtSec, mode, viewMatrix)
+        val fov = cameraController.currentFovDeg
         val aspect = viewportWidth.toFloat() / viewportHeight.toFloat()
-        Matrix.perspectiveM(
-            projectionMatrix,
-            0,
-            cameraController.currentFovDeg,
-            aspect,
-            0.05f,
-            100f
-        )
-        cameraController.buildViewMatrix(viewMatrix)
-        Matrix.multiplyMM(mvpMatrix, 0, projectionMatrix, 0, viewMatrix, 0)
+
+        val projChanged = projDirty || lastFovDeg != fov || lastAspect != aspect
+        if (projChanged) {
+            projDirty = false
+            lastFovDeg = fov
+            lastAspect = aspect
+            Matrix.perspectiveM(projectionMatrix, 0, fov, aspect, 0.05f, 100f)
+        }
+
+        if (mvpDirty || projChanged || !nowSettled || !wasCameraSettled) {
+            mvpDirty = false
+            Matrix.multiplyMM(mvpMatrix, 0, projectionMatrix, 0, viewMatrix, 0)
+        }
 
         if (uvTransformDirty) {
             uvTransformDirty = false
@@ -305,39 +337,48 @@ class VrRenderer(
             GLES30.glUniform2f(activeShader.passUvOffsetLoc, uvTransform.offsetX, uvTransform.offsetY)
         }
 
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboId)
-        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, iboId)
-
-        GLES30.glEnableVertexAttribArray(VrShader.POSITION_LOC)
-        GLES30.glVertexAttribPointer(
-            VrShader.POSITION_LOC,
-            VrMesh.POSITION_SIZE,
-            GLES30.GL_FLOAT,
-            false,
-            VrMesh.STRIDE_BYTES,
-            0
-        )
-
-        GLES30.glEnableVertexAttribArray(VrShader.TEXCOORD_LOC)
-        GLES30.glVertexAttribPointer(
-            VrShader.TEXCOORD_LOC,
-            VrMesh.UV_SIZE,
-            GLES30.GL_FLOAT,
-            false,
-            VrMesh.STRIDE_BYTES,
-            VrMesh.POSITION_SIZE * 4
-        )
-
+        GLES30.glBindVertexArray(vaoId)
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+        GLES30.glBindVertexArray(0)
 
-        GLES30.glDisableVertexAttribArray(VrShader.POSITION_LOC)
-        GLES30.glDisableVertexAttribArray(VrShader.TEXCOORD_LOC)
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
-        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
-
-        if (!cameraController.isSettled()) {
-            requestRenderCallback?.invoke()
+        if (!nowSettled) {
+            wasCameraSettled = false
+            requestNextVsyncRenderCallback?.invoke() ?: requestRenderCallback?.invoke()
+        } else if (!wasCameraSettled) {
+            wasCameraSettled = true
+            onCameraSettledCallback?.invoke()
         }
+    }
+
+    /**
+     * Releases OpenGL ES resources on the GL thread.
+     */
+    fun releaseGlResources() {
+        shader?.release()
+        shader = null
+
+        if (vaoId != 0) {
+            GLES30.glDeleteVertexArrays(1, intArrayOf(vaoId), 0)
+            vaoId = 0
+        }
+        val bufIds = IntArray(2)
+        var bufCount = 0
+        if (vboId != 0) {
+            bufIds[bufCount++] = vboId
+            vboId = 0
+        }
+        if (iboId != 0) {
+            bufIds[bufCount++] = iboId
+            iboId = 0
+        }
+        if (bufCount > 0) {
+            GLES30.glDeleteBuffers(bufCount, bufIds, 0)
+        }
+        if (oesTextureId != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(oesTextureId), 0)
+            oesTextureId = 0
+        }
+        indexCount = 0
     }
 
     fun release() {
@@ -404,6 +445,8 @@ class VrRenderer(
                 position(0)
             }
 
+        GLES30.glBindVertexArray(vaoId)
+
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboId)
         GLES30.glBufferData(
             GLES30.GL_ARRAY_BUFFER,
@@ -420,6 +463,27 @@ class VrRenderer(
             GLES30.GL_STATIC_DRAW
         )
 
+        GLES30.glEnableVertexAttribArray(VrShader.POSITION_LOC)
+        GLES30.glVertexAttribPointer(
+            VrShader.POSITION_LOC,
+            VrMesh.POSITION_SIZE,
+            GLES30.GL_FLOAT,
+            false,
+            VrMesh.STRIDE_BYTES,
+            0
+        )
+
+        GLES30.glEnableVertexAttribArray(VrShader.TEXCOORD_LOC)
+        GLES30.glVertexAttribPointer(
+            VrShader.TEXCOORD_LOC,
+            VrMesh.UV_SIZE,
+            GLES30.GL_FLOAT,
+            false,
+            VrMesh.STRIDE_BYTES,
+            VrMesh.POSITION_SIZE * 4
+        )
+
+        GLES30.glBindVertexArray(0)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
         indexCount = mesh.indices.size
