@@ -1,0 +1,7 @@
+HSPLcom/snxz/vplay/VPlayApplication;->**(**)**
+HSPLcom/snxz/vplay/MainActivity;->**(**)**
+HSPLcom/snxz/vplay/gl/**;->**(**)**
+HSPLcom/snxz/vplay/player/**;->**(**)**
+HSPLcom/snxz/vplay/sensor/**;->**(**)**
+HSPLcom/snxz/vplay/ui/player/**;->**(**)**
+HSPLcom/snxz/vplay/ui/navigation/**;->**(**)**

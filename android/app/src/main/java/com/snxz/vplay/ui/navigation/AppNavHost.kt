@@ -45,8 +45,10 @@ fun AppNavHost(
     val launchPlaylist: (List<VideoItem>, Int) -> Unit = { list, index ->
         if (list.isNotEmpty()) {
             playerViewModel.openPlaylist(list, index)
-            navController.navigate(Routes.PLAYER) {
-                launchSingleTop = true
+            if (navController.currentDestination?.route != Routes.PLAYER) {
+                navController.navigate(Routes.PLAYER) {
+                    launchSingleTop = true
+                }
             }
         }
     }

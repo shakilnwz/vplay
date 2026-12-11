@@ -6,3 +6,6 @@
 -keep class com.snxz.vplay.MainActivity { *; }
 -keep class com.snxz.vplay.gl.VrRenderer { *; }
 -keep class com.snxz.vplay.gl.VrGlSurfaceView { *; }
+-keep class com.snxz.vplay.gl.PortraitRenderer { *; }
+-keep class com.snxz.vplay.gl.PortraitGlSurfaceView { *; }
+-keep class io.github.anilbeesetti.nextlib.media3ext.** { *; }

@@ -58,6 +58,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.snxz.vplay.VPlayApplication
 import com.snxz.vplay.data.VideoLibraryUtils
 import com.snxz.vplay.gl.CameraController
 import com.snxz.vplay.gl.VrGlSurfaceView
@@ -110,6 +111,10 @@ fun PlayerScreen(
                 viewModel.closePlayer()
             }
         }
+    }
+
+    LaunchedEffect(Unit) {
+        VPlayApplication.clearThumbnailMemoryCache(context)
     }
 
     BackHandler(onBack = {

@@ -92,6 +92,8 @@ object VrMesh {
         return MeshData(vertices = vertices, indices = indices)
     }
 
+    private const val POLE_EPSILON_RAD = 0.002
+
     private fun createSphericalPatch(
         radius: Float,
         stacks: Int,
@@ -104,7 +106,7 @@ object VrMesh {
 
         for (stack in 0..stacks) {
             val stackFrac = stack.toFloat() / stacks.toFloat()
-            val phi = stackFrac * PI
+            val phi = POLE_EPSILON_RAD + stackFrac * (PI - 2.0 * POLE_EPSILON_RAD)
             val sinPhi = sin(phi)
             val cosPhi = cos(phi)
             val v = 1f - stackFrac

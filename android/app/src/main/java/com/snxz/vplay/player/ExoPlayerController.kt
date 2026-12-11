@@ -17,7 +17,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -26,6 +25,10 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.snxz.vplay.model.DecoderMode
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderManager
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode as NextDecoderMode
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -97,9 +100,20 @@ private class DynamicVideoMediaCodecSelector : MediaCodecSelector {
         val isSoftwareFlags = allInfos.map { info ->
             info.softwareOnly || DecoderSelectionUtils.isSoftwareCodecName(info.name)
         }
+        // In AUTO mode, let MediaCodec try hardware decoders first; when FFmpeg/dav1d is bundled
+        // we prefer its NEON software renderer over Android's slower c2.android.* SW codecs.
+        val effectiveMode = if (
+            decoderMode == DecoderMode.AUTO &&
+            !autoSoftwareFallback &&
+            FfmpegLibrary.isAvailable()
+        ) {
+            DecoderMode.HARDWARE
+        } else {
+            decoderMode
+        }
         val selectedIndices = DecoderSelectionUtils.selectVideoDecoderIndices(
             isSoftwareList = isSoftwareFlags,
-            mode = decoderMode,
+            mode = effectiveMode,
             forceSoftwareFallback = autoSoftwareFallback
         )
         return selectedIndices.map { allInfos[it] }
@@ -117,6 +131,10 @@ class ExoPlayerController(context: Context) {
     private var currentPlaylistUris: List<Uri> = emptyList()
 
     private val dynamicCodecSelector = DynamicVideoMediaCodecSelector()
+    private val decoderManager = DecoderManager(
+        initialVideoMode = NextDecoderMode.AUTO,
+        initialAudioMode = NextDecoderMode.AUTO
+    )
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -141,7 +159,8 @@ class ExoPlayerController(context: Context) {
         .setPrioritizeTimeOverSizeThresholds(false)
         .build()
 
-    private val renderersFactory = DefaultRenderersFactory(appContext)
+    private val renderersFactory = NextRenderersFactory(appContext)
+        .setDecoderManager(decoderManager)
         .setEnableDecoderFallback(true)
         .forceEnableMediaCodecAsynchronousQueueing()
         .setMediaCodecSelector(dynamicCodecSelector)
@@ -255,12 +274,34 @@ class ExoPlayerController(context: Context) {
                 uri != null
             ) {
                 dynamicCodecSelector.autoSoftwareFallback = true
+                decoderManager.selectVideoDecoder(
+                    if (FfmpegLibrary.isAvailable()) NextDecoderMode.FFMPEG else NextDecoderMode.SOFTWARE
+                )
                 val resumePos = player.currentPosition.coerceAtLeast(0L)
                 _state.update {
                     it.copy(
                         isBuffering = true,
                         errorMessage = null,
                         autoFallbackActive = true,
+                        isUsingSoftwareDecoder = true
+                    )
+                }
+                reloadCurrentMediaItem(resumePos, wasPlaying = true)
+                return
+            }
+
+            if (isDecoderFailure &&
+                dynamicCodecSelector.decoderMode == DecoderMode.SOFTWARE &&
+                decoderManager.videoMode == NextDecoderMode.FFMPEG &&
+                uri != null
+            ) {
+                // Fallback once from bundled FFmpeg renderer to Android's platform SW MediaCodec.
+                decoderManager.selectVideoDecoder(NextDecoderMode.SOFTWARE)
+                val resumePos = player.currentPosition.coerceAtLeast(0L)
+                _state.update {
+                    it.copy(
+                        isBuffering = true,
+                        errorMessage = null,
                         isUsingSoftwareDecoder = true
                     )
                 }
@@ -285,6 +326,7 @@ class ExoPlayerController(context: Context) {
     }
 
     init {
+        decoderManager.attach(player)
         player.addListener(listener)
         player.addAnalyticsListener(analyticsListener)
     }
@@ -300,6 +342,7 @@ class ExoPlayerController(context: Context) {
         currentPlaylistUris = uris
         currentUri = uris[safeIndex]
         dynamicCodecSelector.autoSoftwareFallback = false
+        decoderManager.selectVideoDecoder(mapToNextDecoderMode(dynamicCodecSelector.decoderMode))
         resetStateForNewItem(startPos)
         player.setSeekParameters(SeekParameters.EXACT)
         player.setMediaItems(uris.map { MediaItem.fromUri(it) }, safeIndex, startPos)
@@ -313,6 +356,7 @@ class ExoPlayerController(context: Context) {
         val startPos = startPositionMs.coerceAtLeast(0L)
         currentUri = uris[index]
         dynamicCodecSelector.autoSoftwareFallback = false
+        decoderManager.selectVideoDecoder(mapToNextDecoderMode(dynamicCodecSelector.decoderMode))
         resetStateForNewItem(startPos)
         player.setSeekParameters(SeekParameters.EXACT)
         if (player.mediaItemCount == uris.size &&
@@ -331,6 +375,9 @@ class ExoPlayerController(context: Context) {
         dynamicCodecSelector.decoderMode = mode
         if (changed) {
             dynamicCodecSelector.autoSoftwareFallback = false
+        }
+        if (changed || !dynamicCodecSelector.autoSoftwareFallback) {
+            decoderManager.selectVideoDecoder(mapToNextDecoderMode(mode))
         }
         _state.update {
             it.copy(
@@ -351,6 +398,16 @@ class ExoPlayerController(context: Context) {
                 )
             }
             reloadCurrentMediaItem(resumePos, wasPlaying)
+        }
+    }
+
+    private fun mapToNextDecoderMode(mode: DecoderMode): NextDecoderMode {
+        return when (mode) {
+            DecoderMode.AUTO -> NextDecoderMode.AUTO
+            DecoderMode.HARDWARE -> NextDecoderMode.HARDWARE
+            DecoderMode.SOFTWARE -> {
+                if (FfmpegLibrary.isAvailable()) NextDecoderMode.FFMPEG else NextDecoderMode.SOFTWARE
+            }
         }
     }
 
@@ -482,6 +539,7 @@ class ExoPlayerController(context: Context) {
         currentUri = null
         currentPlaylistUris = emptyList()
         dynamicCodecSelector.autoSoftwareFallback = false
+        decoderManager.selectVideoDecoder(mapToNextDecoderMode(dynamicCodecSelector.decoderMode))
         player.stop()
         player.clearMediaItems()
         player.clearVideoSurface()
@@ -504,6 +562,7 @@ class ExoPlayerController(context: Context) {
     fun release() {
         stopPolling()
         scope.cancel()
+        decoderManager.detach()
         player.removeListener(listener)
         player.removeAnalyticsListener(analyticsListener)
         player.clearVideoSurface()

@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.math.hypot
 
 class VrMeshTest {
 
@@ -103,5 +104,23 @@ class VrMeshTest {
         assertEquals(aspect, width / height, 1e-4f)
         assertEquals(0f, blV, 1e-4f)
         assertEquals(1f, trV, 1e-4f)
+    }
+
+    @Test
+    fun sphere360_polesHaveNonZeroRingRadiusToAvoidDegenerateTriangles() {
+        val stacks = 16
+        val slices = 16
+        val mesh = VrMesh.createSphere360(radius = 10f, stacks = stacks, slices = slices)
+
+        // North pole ring (stack = 0)
+        val northRingX = mesh.vertices[0]
+        val northRingZ = mesh.vertices[2]
+        assertTrue("North pole ring should have non-zero radius", hypot(northRingX, northRingZ) > 1e-4f)
+
+        // South pole ring (stack = stacks)
+        val southBaseIdx = stacks * (slices + 1) * VrMesh.FLOATS_PER_VERTEX
+        val southRingX = mesh.vertices[southBaseIdx]
+        val southRingZ = mesh.vertices[southBaseIdx + 2]
+        assertTrue("South pole ring should have non-zero radius", hypot(southRingX, southRingZ) > 1e-4f)
     }
 }
