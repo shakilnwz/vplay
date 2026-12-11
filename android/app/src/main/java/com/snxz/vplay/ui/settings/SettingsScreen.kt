@@ -422,7 +422,7 @@ fun SettingsScreen(
                 ) {
                     ListItem(
                         headlineContent = { Text("VPlay") },
-                        supportingContent = { Text("Version 2.0.0 • com.snxz.vplay") },
+                        supportingContent = { Text("Version 2.1.0 • com.snxz.vplay") },
                         leadingContent = {
                             Icon(
                                 imageVector = Icons.Rounded.Info,
