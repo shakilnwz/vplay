@@ -28,11 +28,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -75,10 +77,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.snxz.vplay.data.VideoItem
 import com.snxz.vplay.data.VideoLibraryUtils
+import com.snxz.vplay.model.DecoderMode
 import com.snxz.vplay.model.OrientationLockMode
 import com.snxz.vplay.model.PlayerMode
 import com.snxz.vplay.model.PlayerSettings
 import com.snxz.vplay.model.SbsFormat
+import com.snxz.vplay.model.SharpnessPreset
 import com.snxz.vplay.model.ViewMode
 import com.snxz.vplay.player.PlaybackUiState
 
@@ -113,6 +117,10 @@ fun VrPlayerOverlay(
     onCycleOrientationLock: () -> Unit,
     onOrientationLockChange: (OrientationLockMode) -> Unit,
     onPlaybackSpeedChange: (Float) -> Unit,
+    onCycleDecoderMode: () -> Unit,
+    onDecoderModeChange: (DecoderMode) -> Unit,
+    onSharpnessChange: (Float) -> Unit,
+    onVividColorChange: (Boolean) -> Unit,
     onVolumeChange: (Float) -> Unit,
     onToggleMute: () -> Unit,
     onSwitchToPortraitMode: () -> Unit
@@ -169,6 +177,9 @@ fun VrPlayerOverlay(
                             if (settings.invertStereo) append(" (Swapped)")
                         } else {
                             append(" • Mono")
+                        }
+                        if (playbackState.activeDecoderName != null) {
+                            append(if (playbackState.isUsingSoftwareDecoder) " • SW" else " • HW")
                         }
                     }
                     Text(
@@ -479,6 +490,29 @@ fun VrPlayerOverlay(
                         )
 
                         FilterChip(
+                            selected = settings.decoderMode != DecoderMode.AUTO || playbackState.autoFallbackActive,
+                            onClick = {
+                                onInteract()
+                                onCycleDecoderMode()
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Memory,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                val label = if (settings.decoderMode == DecoderMode.AUTO && playbackState.autoFallbackActive) {
+                                    "Auto (SW)"
+                                } else {
+                                    settings.decoderMode.shortLabel
+                                }
+                                Text(label)
+                            }
+                        )
+
+                        FilterChip(
                             selected = false,
                             onClick = {
                                 onInteract()
@@ -513,6 +547,9 @@ fun VrPlayerOverlay(
             onToggleGyro = onToggleGyro,
             onOrientationLockChange = onOrientationLockChange,
             onPlaybackSpeedChange = onPlaybackSpeedChange,
+            onDecoderModeChange = onDecoderModeChange,
+            onSharpnessChange = onSharpnessChange,
+            onVividColorChange = onVividColorChange,
             onVolumeChange = onVolumeChange,
             onToggleMute = onToggleMute,
             onRecenter = onRecenter,
@@ -540,6 +577,9 @@ private fun VrOptionsBottomSheet(
     onToggleGyro: () -> Unit,
     onOrientationLockChange: (OrientationLockMode) -> Unit,
     onPlaybackSpeedChange: (Float) -> Unit,
+    onDecoderModeChange: (DecoderMode) -> Unit,
+    onSharpnessChange: (Float) -> Unit,
+    onVividColorChange: (Boolean) -> Unit,
     onVolumeChange: (Float) -> Unit,
     onToggleMute: () -> Unit,
     onRecenter: () -> Unit,
@@ -700,6 +740,78 @@ private fun VrOptionsBottomSheet(
                         )
                     }
                 }
+            }
+
+            // Video Decoder
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Video Decoder",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (playbackState.activeDecoderName != null) {
+                        Text(
+                            text = playbackState.activeDecoderName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    DecoderMode.entries.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            selected = settings.decoderMode == mode,
+                            onClick = { onDecoderModeChange(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = DecoderMode.entries.size
+                            )
+                        ) {
+                            Text(mode.shortLabel)
+                        }
+                    }
+                }
+            }
+
+            // Visual Quality (Sharpness & Vivid Color)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Visual Quality",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val activePreset = SharpnessPreset.fromAmount(settings.sharpness)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SharpnessPreset.entries.forEachIndexed { index, preset ->
+                        SegmentedButton(
+                            selected = activePreset == preset,
+                            onClick = { onSharpnessChange(preset.amount) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = SharpnessPreset.entries.size
+                            )
+                        ) {
+                            Text("Sharp: ${preset.label}")
+                        }
+                    }
+                }
+                FilterChip(
+                    selected = settings.vividColor,
+                    onClick = { onVividColorChange(!settings.vividColor) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text("Vivid Color") }
+                )
             }
 
             HorizontalDivider()

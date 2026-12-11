@@ -69,9 +69,11 @@ class VrGlSurfaceView(
 
     init {
         setEGLContextClientVersion(3)
+        setEGLConfigChooser(8, 8, 8, 8, 0, 0)
         preserveEGLContextOnPause = true
+        renderer.requestRenderCallback = { requestRender() }
         setRenderer(renderer)
-        renderMode = RENDERMODE_CONTINUOUSLY
+        renderMode = RENDERMODE_WHEN_DIRTY
     }
 
     fun updateSettings(
@@ -79,13 +81,37 @@ class VrGlSurfaceView(
         isSbs: Boolean,
         sbsFormat: SbsFormat,
         invertStereo: Boolean,
-        videoAspectRatio: Float
+        videoWidth: Int,
+        videoHeight: Int,
+        sharpness: Float,
+        vividColor: Boolean
     ) {
+        val changed = renderer.viewMode != viewMode ||
+            renderer.isSbs != isSbs ||
+            renderer.sbsFormat != sbsFormat ||
+            renderer.invertStereo != invertStereo ||
+            renderer.videoWidth != videoWidth ||
+            renderer.videoHeight != videoHeight ||
+            renderer.sharpness != sharpness ||
+            renderer.vividColor != vividColor
+
         renderer.viewMode = viewMode
         renderer.isSbs = isSbs
         renderer.sbsFormat = sbsFormat
         renderer.invertStereo = invertStereo
-        renderer.videoAspectRatio = videoAspectRatio
+        renderer.videoWidth = videoWidth
+        renderer.videoHeight = videoHeight
+        renderer.sharpness = sharpness
+        renderer.vividColor = vividColor
+
+        if (changed) {
+            requestRender()
+        }
+    }
+
+    fun recenterView() {
+        cameraController.recenter()
+        requestRender()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -135,6 +161,7 @@ class VrGlSurfaceView(
                     if (deltaAngle > 180f) deltaAngle -= 360f
                     if (deltaAngle < -180f) deltaAngle += 360f
                     cameraController.onTwistRoll(deltaAngle)
+                    requestRender()
 
                     prevPinchDist = dist
                     prevPinchAngleDeg = angle
@@ -146,6 +173,7 @@ class VrGlSurfaceView(
                     }
                     if (isDragging) {
                         cameraController.onDrag(dx, dy, height, renderer.viewMode)
+                        requestRender()
                         prevX = event.x
                         prevY = event.y
                     }
@@ -169,6 +197,7 @@ class VrGlSurfaceView(
                     val vy = velocityTracker?.yVelocity ?: 0f
                     if (hypot(vx.toDouble(), vy.toDouble()) > 120.0) {
                         cameraController.onFling(vx, vy, height)
+                        requestRender()
                     }
                 }
                 velocityTracker?.recycle()

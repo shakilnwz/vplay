@@ -129,7 +129,18 @@ class CameraController {
 
         if (abs(targetYawDeg - yawDeg) < 0.001f) yawDeg = targetYawDeg
         if (abs(targetPitchDeg - pitchDeg) < 0.001f) pitchDeg = targetPitchDeg
+        if (abs(shortestAngleDelta(rollDeg, targetRollDeg)) < 0.001f) rollDeg = targetRollDeg
         if (abs(targetFovDeg - currentFovDeg) < 0.001f) currentFovDeg = targetFovDeg
+    }
+
+    @Synchronized
+    fun isSettled(): Boolean {
+        return abs(velYawDegPerSec) < 0.05f &&
+            abs(velPitchDegPerSec) < 0.05f &&
+            abs(targetYawDeg - yawDeg) < 0.01f &&
+            abs(targetPitchDeg - pitchDeg) < 0.01f &&
+            abs(shortestAngleDelta(rollDeg, targetRollDeg)) < 0.01f &&
+            abs(targetFovDeg - currentFovDeg) < 0.01f
     }
 
     /**

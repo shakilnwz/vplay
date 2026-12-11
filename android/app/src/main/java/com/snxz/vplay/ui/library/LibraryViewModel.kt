@@ -13,6 +13,7 @@ import com.snxz.vplay.data.VideoFolder
 import com.snxz.vplay.data.VideoItem
 import com.snxz.vplay.data.VideoLibraryUtils
 import com.snxz.vplay.data.VideoSource
+import com.snxz.vplay.model.DecoderMode
 import com.snxz.vplay.model.PlayerMode
 import com.snxz.vplay.model.PlayerSettings
 import com.snxz.vplay.model.SbsFormat
@@ -43,6 +44,7 @@ data class LibraryUiState(
     val extensionFilter: String = "all",
     val isScanning: Boolean = false,
     val hasMediaPermission: Boolean = false,
+    val hasAllFilesAccess: Boolean = false,
     val resumePositions: Map<String, Long> = emptyMap(),
     val settings: PlayerSettings = PlayerSettings(),
     val statusMessage: String? = null
@@ -62,6 +64,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val _extensionFilter = MutableStateFlow("all")
     private val _isScanning = MutableStateFlow(false)
     private val _hasMediaPermission = MutableStateFlow(false)
+    private val _hasAllFilesAccess = MutableStateFlow(false)
     private val _showHiddenFiles = MutableStateFlow(false)
     private val _statusMessage = MutableStateFlow<String?>(null)
 
@@ -92,6 +95,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         queryParamsFlow,
         _isScanning,
         _hasMediaPermission,
+        _hasAllFilesAccess,
         preferencesRepository.resumePositionsFlow,
         preferencesRepository.settingsFlow,
         _statusMessage
@@ -101,10 +105,11 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         val queryParams = values[1] as QueryParams
         val isScanning = values[2] as Boolean
         val hasPerm = values[3] as Boolean
+        val hasAllFiles = values[4] as Boolean
         @Suppress("UNCHECKED_CAST")
-        val resume = values[4] as Map<String, Long>
-        val settings = values[5] as PlayerSettings
-        val status = values[6] as String?
+        val resume = values[5] as Map<String, Long>
+        val settings = values[6] as PlayerSettings
+        val status = values[7] as String?
 
         val visibleFolders = if (settings.showHiddenFiles) {
             folders
@@ -132,6 +137,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             extensionFilter = queryParams.extFilter,
             isScanning = isScanning,
             hasMediaPermission = hasPerm,
+            hasAllFilesAccess = hasAllFiles,
             resumePositions = resume,
             settings = settings,
             statusMessage = status
@@ -162,19 +168,33 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         refreshAll()
     }
 
+    fun onAllFilesAccessResult(granted: Boolean) {
+        if (_hasAllFilesAccess.value != granted) {
+            _hasAllFilesAccess.value = granted
+            refreshAll()
+        }
+    }
+
     fun refreshAll() {
         viewModelScope.launch {
             _isScanning.value = true
             try {
                 val includeHidden = _showHiddenFiles.value
-                if (_hasMediaPermission.value) {
-                    _mediaStoreFolders.value = mediaRepository.scanMediaStore(
+                val msFolders = if (_hasMediaPermission.value) {
+                    mediaRepository.scanMediaStore(
                         context = getApplication(),
                         includeHidden = includeHidden
                     )
                 } else {
-                    _mediaStoreFolders.value = emptyList()
+                    emptyList()
                 }
+                val merged = if (includeHidden && _hasAllFilesAccess.value) {
+                    val directFolders = mediaRepository.scanDirectStorage(includeHidden = true)
+                    VideoLibraryUtils.mergeFoldersDeduplicated(msFolders, directFolders)
+                } else {
+                    msFolders
+                }
+                _mediaStoreFolders.value = merged
                 refreshSafFolders(includeHidden)
             } finally {
                 _isScanning.value = false
@@ -199,7 +219,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     if (folder.videos.isEmpty()) {
                         _statusMessage.value = "No videos found in ${folder.name}"
                     } else {
-                        enrichSafFolderMetadata(folder)
+                        enrichFolderMetadata(folder, isSaf = true)
                     }
                 } else {
                     _statusMessage.value = if (!includeHidden) {
@@ -226,8 +246,15 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun enrichFolderIfNeeded(folderId: String) {
-        val safFolder = _safFolders.value.firstOrNull { it.id == folderId } ?: return
-        enrichSafFolderMetadata(safFolder)
+        val safFolder = _safFolders.value.firstOrNull { it.id == folderId }
+        if (safFolder != null) {
+            enrichFolderMetadata(safFolder, isSaf = true)
+            return
+        }
+        val localFolder = _mediaStoreFolders.value.firstOrNull { it.id == folderId }
+        if (localFolder != null && localFolder.videos.any { it.durationMs == 0L }) {
+            enrichFolderMetadata(localFolder, isSaf = false)
+        }
     }
 
     suspend fun buildPickedPlaylist(uris: List<Uri>): List<VideoItem> {
@@ -308,6 +335,25 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setDefaultDecoderMode(mode: DecoderMode) {
+        viewModelScope.launch {
+            preferencesRepository.updateSettings { it.copy(decoderMode = mode) }
+        }
+    }
+
+    fun setDefaultSharpness(amount: Float) {
+        val clamped = amount.coerceIn(0f, 1f)
+        viewModelScope.launch {
+            preferencesRepository.updateSettings { it.copy(sharpness = clamped) }
+        }
+    }
+
+    fun setDefaultVividColor(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateSettings { it.copy(vividColor = enabled) }
+        }
+    }
+
     fun clearStatusMessage() {
         _statusMessage.value = null
     }
@@ -326,8 +372,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         _safFolders.value = folders
     }
 
-    private fun enrichSafFolderMetadata(folder: VideoFolder) {
-        if (folder.source != VideoSource.SAF) return
+    private fun enrichFolderMetadata(folder: VideoFolder, isSaf: Boolean) {
         val needsProbe = folder.videos.any { it.durationMs == 0L }
         if (!needsProbe) return
 
@@ -341,8 +386,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             } + folder.videos.drop(40)
 
             val updatedFolder = folder.copy(videos = enriched)
-            _safFolders.value = _safFolders.value.map {
-                if (it.id == folder.id) updatedFolder else it
+            if (isSaf) {
+                _safFolders.value = _safFolders.value.map {
+                    if (it.id == folder.id) updatedFolder else it
+                }
+            } else {
+                _mediaStoreFolders.value = _mediaStoreFolders.value.map {
+                    if (it.id == folder.id) updatedFolder else it
+                }
             }
         }
     }

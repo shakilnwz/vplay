@@ -2,6 +2,7 @@ package com.snxz.vplay.gl
 
 import com.snxz.vplay.model.ViewMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -100,5 +101,23 @@ class CameraControllerTest {
         assertEquals(baseYaw + 10f, controller.yawDeg, 0.5f)
         assertEquals(-5f, controller.pitchDeg, 0.5f)
         assertEquals(2f, controller.rollDeg, 0.5f)
+    }
+
+    @Test
+    fun isSettled_tracksMotionAndConvergence() {
+        val controller = CameraController()
+        assertTrue(controller.isSettled())
+
+        controller.onDrag(dxPx = 300f, dyPx = 0f, viewportHeightPx = 1000, viewMode = ViewMode.VR360)
+        controller.onFling(vxPxPerSec = 800f, vyPxPerSec = 0f, viewportHeightPx = 1000)
+        assertFalse(controller.isSettled())
+
+        repeat(200) { controller.step(0.05f, ViewMode.VR360) }
+        assertTrue("Expected controller to settle after convergence", controller.isSettled())
+
+        controller.recenter()
+        assertFalse(controller.isSettled())
+        repeat(200) { controller.step(0.05f, ViewMode.VR360) }
+        assertTrue(controller.isSettled())
     }
 }

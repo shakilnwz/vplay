@@ -5,6 +5,7 @@ import java.util.Locale
 
 enum class VideoSource {
     MEDIA_STORE,
+    LOCAL_FILE,
     SAF,
     STREAM
 }
@@ -36,7 +37,8 @@ data class VideoItem(
     val extension: String,
     val source: VideoSource,
     val vrHint: String? = null,
-    val isHidden: Boolean = false
+    val isHidden: Boolean = false,
+    val filePath: String? = null
 ) {
     val uri: Uri
         get() = Uri.parse(uriString)
@@ -195,5 +197,74 @@ object VideoLibraryUtils {
             kb >= 1.0 -> String.format(Locale.US, "%.0f KB", kb)
             else -> "$bytes B"
         }
+    }
+
+    fun mergeFoldersDeduplicated(
+        mediaStoreFolders: List<VideoFolder>,
+        directFolders: List<VideoFolder>
+    ): List<VideoFolder> {
+        if (directFolders.isEmpty()) return mediaStoreFolders
+
+        val seenPaths = HashSet<String>()
+        val seenKeys = HashSet<String>()
+        val mergedById = linkedMapOf<String, VideoFolder>()
+        val folderIdByDir = hashMapOf<String, String>()
+
+        for (folder in mediaStoreFolders) {
+            mergedById[folder.id] = folder
+            for (item in folder.videos) {
+                item.filePath?.let { path ->
+                    val norm = path.lowercase(Locale.US)
+                    seenPaths.add(norm)
+                    val dir = norm.substringBeforeLast('/', "")
+                    if (dir.isNotEmpty() && !folderIdByDir.containsKey(dir)) {
+                        folderIdByDir[dir] = folder.id
+                    }
+                }
+                seenKeys.add("${folder.name.lowercase(Locale.US)}|${item.title.lowercase(Locale.US)}|${item.sizeBytes}")
+            }
+        }
+
+        for (direct in directFolders) {
+            val directDir = direct.videos.firstNotNullOfOrNull {
+                it.filePath?.lowercase(Locale.US)?.substringBeforeLast('/', "")
+            } ?: direct.id.removePrefix("fs_").lowercase(Locale.US)
+
+            val targetId = folderIdByDir[directDir]
+            val existing = targetId?.let { mergedById[it] }
+
+            val uniqueVideos = direct.videos.filter { item ->
+                val normPath = item.filePath?.lowercase(Locale.US)
+                val key = "${direct.name.lowercase(Locale.US)}|${item.title.lowercase(Locale.US)}|${item.sizeBytes}"
+                (normPath == null || normPath !in seenPaths) && key !in seenKeys
+            }
+            if (uniqueVideos.isEmpty()) continue
+
+            for (item in uniqueVideos) {
+                item.filePath?.lowercase(Locale.US)?.let { seenPaths.add(it) }
+                seenKeys.add("${direct.name.lowercase(Locale.US)}|${item.title.lowercase(Locale.US)}|${item.sizeBytes}")
+            }
+
+            if (existing != null) {
+                val relocated = uniqueVideos.map {
+                    it.copy(folderId = existing.id, folderName = existing.name)
+                }
+                val combinedVideos = existing.videos + relocated
+                mergedById[existing.id] = existing.copy(
+                    videos = combinedVideos,
+                    totalSizeBytes = combinedVideos.sumOf { it.sizeBytes },
+                    previewUriString = existing.previewUriString ?: relocated.firstOrNull()?.uriString,
+                    isHidden = existing.isHidden && direct.isHidden
+                )
+            } else {
+                mergedById[direct.id] = direct.copy(
+                    videos = uniqueVideos,
+                    totalSizeBytes = uniqueVideos.sumOf { it.sizeBytes },
+                    previewUriString = uniqueVideos.firstOrNull()?.uriString
+                )
+            }
+        }
+
+        return mergedById.values.sortedBy { it.name.lowercase(Locale.US) }
     }
 }

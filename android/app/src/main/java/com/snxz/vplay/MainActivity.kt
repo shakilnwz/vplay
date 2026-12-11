@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -72,6 +74,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleViewIntent(intent)
+        libraryViewModel.onAllFilesAccessResult(hasAllFilesAccess())
         syncMediaPermission()
 
         setContent {
@@ -81,6 +84,7 @@ class MainActivity : ComponentActivity() {
                     pendingPlaylist = pendingPlaylist,
                     onPendingPlaylistConsumed = { pendingPlaylist = null },
                     onRequestMediaPermission = { requestMediaPermission() },
+                    onRequestAllFilesAccess = { requestAllFilesAccess() },
                     onPickSafFolder = { safFolderLauncher.launch(null) },
                     onPickFiles = { pickFilesLauncher.launch(arrayOf("video/*")) }
                 )
@@ -100,6 +104,7 @@ class MainActivity : ComponentActivity() {
         if (granted != libraryViewModel.uiState.value.hasMediaPermission) {
             libraryViewModel.onPermissionResult(granted)
         }
+        libraryViewModel.onAllFilesAccessResult(hasAllFilesAccess())
     }
 
     private fun handleViewIntent(intent: Intent?) {
@@ -136,5 +141,25 @@ class MainActivity : ComponentActivity() {
 
     private fun requestMediaPermission() {
         mediaPermissionLauncher.launch(requiredMediaPermission())
+    }
+
+    private fun hasAllFilesAccess(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            Environment.isExternalStorageManager()
+    }
+
+    private fun requestAllFilesAccess() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val appSpecific = Intent(
+            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.parse("package:$packageName")
+        )
+        runCatching {
+            startActivity(appSpecific)
+        }.onFailure {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }
+        }
     }
 }

@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.rounded.Vrpano
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -37,16 +40,22 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.snxz.vplay.model.DecoderMode
 import com.snxz.vplay.model.PlayerMode
 import com.snxz.vplay.model.PlayerSettings
 import com.snxz.vplay.model.SbsFormat
+import com.snxz.vplay.model.SharpnessPreset
 import com.snxz.vplay.model.ViewMode
 
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
@@ -55,14 +64,19 @@ private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 @Composable
 fun SettingsScreen(
     settings: PlayerSettings,
+    hasAllFilesAccess: Boolean,
     onBack: () -> Unit,
     onShowHiddenFilesChange: (Boolean) -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
     onPlayerModeChange: (PlayerMode) -> Unit,
     onViewModeChange: (ViewMode) -> Unit,
     onSbsChange: (Boolean) -> Unit,
     onSbsFormatChange: (SbsFormat) -> Unit,
     onInvertStereoChange: (Boolean) -> Unit,
-    onPlaybackSpeedChange: (Float) -> Unit
+    onPlaybackSpeedChange: (Float) -> Unit,
+    onDecoderModeChange: (DecoderMode) -> Unit,
+    onSharpnessChange: (Float) -> Unit,
+    onVividColorChange: (Boolean) -> Unit
 ) {
     Scaffold(
         topBar = {
@@ -104,7 +118,12 @@ fun SettingsScreen(
                     ListItem(
                         headlineContent = { Text("Show hidden files") },
                         supportingContent = {
-                            Text("Include dot-prefixed (.) files, hidden folders, and .nomedia directories in Library and SAF folders")
+                            val sub = if (settings.showHiddenFiles && hasAllFilesAccess) {
+                                "Scanning dot-prefixed (.) files, hidden folders, and .nomedia folders across storage"
+                            } else {
+                                "Include dot-prefixed (.) files, hidden folders, and .nomedia directories in Library and SAF folders"
+                            }
+                            Text(sub)
                         },
                         leadingContent = {
                             Icon(
@@ -128,6 +147,39 @@ fun SettingsScreen(
                             onShowHiddenFilesChange(!settings.showHiddenFiles)
                         }
                     )
+
+                    if (settings.showHiddenFiles && !hasAllFilesAccess) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderOpen,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "All files access is required on Android 11+ to read hidden (.) and .nomedia folders.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                FilledTonalButton(onClick = onRequestAllFilesAccess) {
+                                    Text("Grant")
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -283,6 +335,77 @@ fun SettingsScreen(
                                 }
                             }
                         }
+
+                        HorizontalDivider()
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Video Decoder",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                DecoderMode.entries.forEachIndexed { index, mode ->
+                                    SegmentedButton(
+                                        selected = settings.decoderMode == mode,
+                                        onClick = { onDecoderModeChange(mode) },
+                                        shape = SegmentedButtonDefaults.itemShape(
+                                            index = index,
+                                            count = DecoderMode.entries.size
+                                        )
+                                    ) {
+                                        Text(mode.shortLabel)
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "VR Edge Sharpness",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val activePreset = SharpnessPreset.fromAmount(settings.sharpness)
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                SharpnessPreset.entries.forEachIndexed { index, preset ->
+                                    SegmentedButton(
+                                        selected = activePreset == preset,
+                                        onClick = { onSharpnessChange(preset.amount) },
+                                        shape = SegmentedButtonDefaults.itemShape(
+                                            index = index,
+                                            count = SharpnessPreset.entries.size
+                                        )
+                                    ) {
+                                        Text(preset.label)
+                                    }
+                                }
+                            }
+                        }
+
+                        ListItem(
+                            headlineContent = { Text("Vivid color enhancement") },
+                            supportingContent = { Text("Subtle GPU saturation & contrast boost during VR playback") },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            trailingContent = {
+                                Switch(
+                                    checked = settings.vividColor,
+                                    onCheckedChange = onVividColorChange
+                                )
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onVividColorChange(!settings.vividColor) }
+                        )
                     }
                 }
             }

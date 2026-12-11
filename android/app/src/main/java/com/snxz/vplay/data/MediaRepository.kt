@@ -5,11 +5,13 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 
 data class DemoSample(
     val title: String,
@@ -36,6 +38,7 @@ class MediaRepository {
         context: Context,
         includeHidden: Boolean = false
     ): List<VideoFolder> = withContext(Dispatchers.IO) {
+        @Suppress("DEPRECATION")
         val projectionList = mutableListOf(
             MediaStore.Video.Media._ID,
             MediaStore.Video.Media.DISPLAY_NAME,
@@ -46,7 +49,8 @@ class MediaRepository {
             MediaStore.Video.Media.DATE_MODIFIED,
             MediaStore.Video.Media.WIDTH,
             MediaStore.Video.Media.HEIGHT,
-            MediaStore.Video.Media.MIME_TYPE
+            MediaStore.Video.Media.MIME_TYPE,
+            MediaStore.Video.Media.DATA
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projectionList.add(MediaStore.Video.Media.RELATIVE_PATH)
@@ -75,6 +79,8 @@ class MediaRepository {
                 val widthCol = cursor.getColumnIndex(MediaStore.Video.Media.WIDTH)
                 val heightCol = cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT)
                 val mimeCol = cursor.getColumnIndex(MediaStore.Video.Media.MIME_TYPE)
+                @Suppress("DEPRECATION")
+                val dataCol = cursor.getColumnIndex(MediaStore.Video.Media.DATA)
                 val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
                 } else {
@@ -94,8 +100,9 @@ class MediaRepository {
                     } else {
                         "Device Videos"
                     }
+                    val filePath = if (dataCol >= 0) cursor.getString(dataCol) else null
                     val relativePath = if (relPathCol >= 0) cursor.getString(relPathCol) else null
-                    val hidden = VideoLibraryUtils.isHiddenPath(title, bucketName, relativePath)
+                    val hidden = VideoLibraryUtils.isHiddenPath(title, bucketName, relativePath ?: filePath)
                     if (!includeHidden && hidden) continue
 
                     val durationMs = if (durationCol >= 0) cursor.getLong(durationCol).coerceAtLeast(0L) else 0L
@@ -128,7 +135,8 @@ class MediaRepository {
                         extension = extension,
                         source = VideoSource.MEDIA_STORE,
                         vrHint = VideoLibraryUtils.detectVrHint(title, width, height),
-                        isHidden = hidden
+                        isHidden = hidden,
+                        filePath = filePath
                     )
                     grouped.getOrPut(folderKey) { mutableListOf() }.add(item)
                 }
@@ -226,6 +234,93 @@ class MediaRepository {
             previewUriString = collected.firstOrNull()?.uriString,
             isHidden = rootHidden || (collected.isNotEmpty() && collected.all { it.isHidden })
         )
+    }
+
+    suspend fun scanDirectStorage(
+        includeHidden: Boolean
+    ): List<VideoFolder> = withContext(Dispatchers.IO) {
+        val root = Environment.getExternalStorageDirectory()
+        if (!root.exists() || !root.canRead()) return@withContext emptyList()
+
+        val grouped = linkedMapOf<String, MutableList<VideoItem>>()
+        val dirMeta = mutableMapOf<String, Pair<String, Boolean>>() // folderId -> (name, dirHidden)
+        var totalCollected = 0
+
+        fun isSystemSkipped(dir: File, depth: Int): Boolean {
+            val name = dir.name
+            if (name == ".thumbnails" || name == "lost+found") return true
+            if (depth == 1 && name == "Android") return true
+            return false
+        }
+
+        fun walk(dir: File, depth: Int, parentHidden: Boolean) {
+            if (depth > MAX_FS_DEPTH || totalCollected >= MAX_FS_FILES) return
+            if (depth > 0 && isSystemSkipped(dir, depth)) return
+
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: return
+            val hasNomedia = children.any { it.isFile && it.name == ".nomedia" }
+            val dirHidden = parentHidden || (depth > 0 && dir.name.startsWith(".")) || hasNomedia
+            if (!includeHidden && dirHidden) return
+
+            val dirPath = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+            val folderId = "fs_$dirPath"
+            val folderName = dir.name.ifBlank { "Internal Storage" }
+
+            for (child in children) {
+                if (totalCollected >= MAX_FS_FILES) break
+                val name = child.name
+                if (name == ".nomedia") continue
+                val itemHidden = dirHidden || name.startsWith(".")
+                if (!includeHidden && itemHidden) continue
+
+                if (child.isDirectory) {
+                    walk(child, depth + 1, itemHidden)
+                } else if (child.isFile && VideoLibraryUtils.isVideoFileName(name, null)) {
+                    val canonical = runCatching { child.canonicalPath }.getOrDefault(child.absolutePath)
+                    val ext = VideoLibraryUtils.extractExtension(name)
+                    val uri = Uri.fromFile(child)
+                    dirMeta[folderId] = folderName to dirHidden
+                    grouped.getOrPut(folderId) { mutableListOf() }.add(
+                        VideoItem(
+                            id = "fs_$canonical",
+                            uriString = uri.toString(),
+                            title = name,
+                            folderId = folderId,
+                            folderName = folderName,
+                            durationMs = 0L,
+                            sizeBytes = child.length().coerceAtLeast(0L),
+                            dateModifiedSec = (child.lastModified() / 1000L).coerceAtLeast(0L),
+                            width = 0,
+                            height = 0,
+                            mimeType = "video/*",
+                            extension = ext,
+                            source = VideoSource.LOCAL_FILE,
+                            vrHint = VideoLibraryUtils.detectVrHint(name, 0, 0),
+                            isHidden = itemHidden,
+                            filePath = canonical
+                        )
+                    )
+                    totalCollected++
+                }
+            }
+        }
+
+        walk(root, 0, false)
+
+        grouped.map { (folderId, items) ->
+            val (folderName, dirHidden) = dirMeta[folderId] ?: ("Folder" to false)
+            val sorted = items.sortedBy { it.title.lowercase() }
+            VideoFolder(
+                id = folderId,
+                name = folderName,
+                source = VideoSource.LOCAL_FILE,
+                treeUriString = null,
+                videos = sorted,
+                totalSizeBytes = sorted.sumOf { it.sizeBytes },
+                previewUriString = sorted.firstOrNull()?.uriString,
+                isHidden = dirHidden || (sorted.isNotEmpty() && sorted.all { it.isHidden })
+            )
+        }.sortedBy { it.name.lowercase() }
     }
 
     suspend fun probeVideoMetadata(context: Context, item: VideoItem): VideoItem = withContext(Dispatchers.IO) {
@@ -331,5 +426,7 @@ class MediaRepository {
     companion object {
         private const val MAX_SAF_FILES = 500
         private const val MAX_SAF_DEPTH = 4
+        private const val MAX_FS_FILES = 2000
+        private const val MAX_FS_DEPTH = 8
     }
 }

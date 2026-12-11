@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.snxz.vplay.data.PreferencesRepository
 import com.snxz.vplay.data.VideoItem
+import com.snxz.vplay.model.DecoderMode
 import com.snxz.vplay.model.OrientationLockMode
 import com.snxz.vplay.model.PlayerMode
 import com.snxz.vplay.model.PlayerSettings
@@ -83,6 +84,7 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             settings.collect { latest ->
                 exoController.setPlaybackSpeed(latest.playbackSpeed)
+                exoController.setDecoderMode(latest.decoderMode, reloadCurrent = false)
             }
         }
         viewModelScope.launch {
@@ -129,6 +131,10 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val video = _currentVideo.value ?: return
         val pos = exoController.currentPositionMs()
         exoController.load(video.uri, pos)
+    }
+
+    fun retryWithSoftwareDecoder() {
+        setDecoderMode(DecoderMode.SOFTWARE)
     }
 
     fun startOver() {
@@ -186,6 +192,38 @@ class VideoPlayerViewModel(application: Application) : AndroidViewModel(applicat
         exoController.setPlaybackSpeed(speed)
         viewModelScope.launch {
             preferencesRepository.updateSettings { it.copy(playbackSpeed = speed) }
+        }
+        showHud()
+    }
+
+    fun setDecoderMode(mode: DecoderMode) {
+        exoController.setDecoderMode(mode, reloadCurrent = true)
+        viewModelScope.launch {
+            preferencesRepository.updateSettings { it.copy(decoderMode = mode) }
+        }
+        showHud()
+    }
+
+    fun cycleDecoderMode() {
+        val next = when (settings.value.decoderMode) {
+            DecoderMode.AUTO -> DecoderMode.SOFTWARE
+            DecoderMode.SOFTWARE -> DecoderMode.HARDWARE
+            DecoderMode.HARDWARE -> DecoderMode.AUTO
+        }
+        setDecoderMode(next)
+    }
+
+    fun setSharpness(amount: Float) {
+        val clamped = amount.coerceIn(0f, 1f)
+        viewModelScope.launch {
+            preferencesRepository.updateSettings { it.copy(sharpness = clamped) }
+        }
+        showHud()
+    }
+
+    fun setVividColor(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateSettings { it.copy(vividColor = enabled) }
         }
         showHud()
     }

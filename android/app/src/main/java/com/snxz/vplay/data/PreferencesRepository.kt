@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.snxz.vplay.model.DecoderMode
 import com.snxz.vplay.model.PlayerMode
 import com.snxz.vplay.model.PlayerSettings
 import com.snxz.vplay.model.SbsFormat
@@ -30,32 +31,15 @@ class PreferencesRepository(private val context: Context) {
         val PLAYER_MODE = stringPreferencesKey("player_mode")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val SHOW_HIDDEN_FILES = booleanPreferencesKey("show_hidden_files")
+        val DECODER_MODE = stringPreferencesKey("decoder_mode")
+        val SHARPNESS = floatPreferencesKey("sharpness")
+        val VIVID_COLOR = booleanPreferencesKey("vivid_color")
         val SAF_TREE_URIS = stringSetPreferencesKey("saf_tree_uris")
         val RESUME_POSITIONS_JSON = stringPreferencesKey("resume_positions_json")
     }
 
     val settingsFlow: Flow<PlayerSettings> = context.vplayDataStore.data.map { prefs ->
-        val viewMode = prefs[Keys.VIEW_MODE]?.let { name ->
-            ViewMode.entries.firstOrNull { it.name == name }
-        } ?: ViewMode.VR180
-
-        val sbsFormat = prefs[Keys.SBS_FORMAT]?.let { name ->
-            SbsFormat.entries.firstOrNull { it.name == name }
-        } ?: SbsFormat.HORIZONTAL
-
-        val playerMode = prefs[Keys.PLAYER_MODE]?.let { name ->
-            PlayerMode.entries.firstOrNull { it.name == name }
-        } ?: PlayerMode.VR
-
-        PlayerSettings(
-            viewMode = viewMode,
-            isSbs = prefs[Keys.IS_SBS] ?: true,
-            sbsFormat = sbsFormat,
-            invertStereo = prefs[Keys.INVERT_STEREO] ?: false,
-            playerMode = playerMode,
-            playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.25f, 2.0f),
-            showHiddenFiles = prefs[Keys.SHOW_HIDDEN_FILES] ?: false
-        )
+        readPlayerSettings(prefs)
     }
 
     val safTreeUrisFlow: Flow<Set<String>> = context.vplayDataStore.data.map { prefs ->
@@ -68,15 +52,7 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun updateSettings(transform: (PlayerSettings) -> PlayerSettings) {
         context.vplayDataStore.edit { prefs ->
-            val current = PlayerSettings(
-                viewMode = prefs[Keys.VIEW_MODE]?.let { n -> ViewMode.entries.firstOrNull { it.name == n } } ?: ViewMode.VR180,
-                isSbs = prefs[Keys.IS_SBS] ?: true,
-                sbsFormat = prefs[Keys.SBS_FORMAT]?.let { n -> SbsFormat.entries.firstOrNull { it.name == n } } ?: SbsFormat.HORIZONTAL,
-                invertStereo = prefs[Keys.INVERT_STEREO] ?: false,
-                playerMode = prefs[Keys.PLAYER_MODE]?.let { n -> PlayerMode.entries.firstOrNull { it.name == n } } ?: PlayerMode.VR,
-                playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
-                showHiddenFiles = prefs[Keys.SHOW_HIDDEN_FILES] ?: false
-            )
+            val current = readPlayerSettings(prefs)
             val updated = transform(current)
             prefs[Keys.VIEW_MODE] = updated.viewMode.name
             prefs[Keys.IS_SBS] = updated.isSbs
@@ -85,7 +61,41 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.PLAYER_MODE] = updated.playerMode.name
             prefs[Keys.PLAYBACK_SPEED] = updated.playbackSpeed.coerceIn(0.25f, 2.0f)
             prefs[Keys.SHOW_HIDDEN_FILES] = updated.showHiddenFiles
+            prefs[Keys.DECODER_MODE] = updated.decoderMode.name
+            prefs[Keys.SHARPNESS] = updated.sharpness.coerceIn(0f, 1f)
+            prefs[Keys.VIVID_COLOR] = updated.vividColor
         }
+    }
+
+    private fun readPlayerSettings(prefs: Preferences): PlayerSettings {
+        val viewMode = prefs[Keys.VIEW_MODE]?.let { name ->
+            ViewMode.entries.firstOrNull { it.name == name }
+        } ?: ViewMode.VR180
+
+        val sbsFormat = prefs[Keys.SBS_FORMAT]?.let { name ->
+            SbsFormat.entries.firstOrNull { it.name == name }
+        } ?: SbsFormat.HORIZONTAL
+
+        val playerMode = prefs[Keys.PLAYER_MODE]?.let { name ->
+            PlayerMode.entries.firstOrNull { it.name == name }
+        } ?: PlayerMode.VR
+
+        val decoderMode = prefs[Keys.DECODER_MODE]?.let { name ->
+            DecoderMode.entries.firstOrNull { it.name == name }
+        } ?: DecoderMode.AUTO
+
+        return PlayerSettings(
+            viewMode = viewMode,
+            isSbs = prefs[Keys.IS_SBS] ?: true,
+            sbsFormat = sbsFormat,
+            invertStereo = prefs[Keys.INVERT_STEREO] ?: false,
+            playerMode = playerMode,
+            playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.25f, 2.0f),
+            showHiddenFiles = prefs[Keys.SHOW_HIDDEN_FILES] ?: false,
+            decoderMode = decoderMode,
+            sharpness = (prefs[Keys.SHARPNESS] ?: 0.35f).coerceIn(0f, 1f),
+            vividColor = prefs[Keys.VIVID_COLOR] ?: false
+        )
     }
 
     suspend fun addSafTreeUri(uriString: String) {

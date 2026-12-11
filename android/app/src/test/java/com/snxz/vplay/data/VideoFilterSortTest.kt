@@ -134,4 +134,101 @@ class VideoFilterSortTest {
         )
         assertEquals(listOf("4", "2", "3", "1"), hiddenIncluded.map { it.id })
     }
+
+    @Test
+    fun mergeFoldersDeduplicated_mergesHiddenFilesWithoutDuplicates() {
+        val msClip = sampleItem(
+            id = "ms_1",
+            title = "visible.mp4",
+            ext = "mp4",
+            size = 1000L,
+            date = 10L,
+            duration = 5000L,
+            folder = "Movies"
+        ).copy(filePath = "/storage/emulated/0/Movies/visible.mp4")
+
+        val msFolder = VideoFolder(
+            id = "ms_movies",
+            name = "Movies",
+            source = VideoSource.MEDIA_STORE,
+            videos = listOf(msClip),
+            totalSizeBytes = 1000L,
+            previewUriString = msClip.uriString
+        )
+
+        val fsDuplicate = sampleItem(
+            id = "fs_dup",
+            title = "visible.mp4",
+            ext = "mp4",
+            size = 1000L,
+            date = 10L,
+            duration = 0L,
+            folder = "Movies"
+        ).copy(
+            source = VideoSource.LOCAL_FILE,
+            filePath = "/storage/emulated/0/Movies/visible.mp4"
+        )
+
+        val fsHiddenInMovies = sampleItem(
+            id = "fs_hid_1",
+            title = ".secret_in_movies.mp4",
+            ext = "mp4",
+            size = 2000L,
+            date = 20L,
+            duration = 0L,
+            folder = "Movies",
+            isHidden = true
+        ).copy(
+            source = VideoSource.LOCAL_FILE,
+            filePath = "/storage/emulated/0/Movies/.secret_in_movies.mp4"
+        )
+
+        val fsVaultClip = sampleItem(
+            id = "fs_vault_1",
+            title = "private_vr.mp4",
+            ext = "mp4",
+            size = 3000L,
+            date = 30L,
+            duration = 0L,
+            folder = ".Vault",
+            isHidden = true
+        ).copy(
+            folderId = "fs_/storage/emulated/0/.Vault",
+            source = VideoSource.LOCAL_FILE,
+            filePath = "/storage/emulated/0/.Vault/private_vr.mp4"
+        )
+
+        val directMovies = VideoFolder(
+            id = "fs_/storage/emulated/0/Movies",
+            name = "Movies",
+            source = VideoSource.LOCAL_FILE,
+            videos = listOf(fsDuplicate, fsHiddenInMovies),
+            totalSizeBytes = 3000L,
+            previewUriString = fsDuplicate.uriString
+        )
+
+        val directVault = VideoFolder(
+            id = "fs_/storage/emulated/0/.Vault",
+            name = ".Vault",
+            source = VideoSource.LOCAL_FILE,
+            videos = listOf(fsVaultClip),
+            totalSizeBytes = 3000L,
+            previewUriString = fsVaultClip.uriString,
+            isHidden = true
+        )
+
+        val merged = VideoLibraryUtils.mergeFoldersDeduplicated(
+            mediaStoreFolders = listOf(msFolder),
+            directFolders = listOf(directMovies, directVault)
+        )
+
+        assertEquals(2, merged.size)
+        val moviesMerged = merged.first { it.name == "Movies" }
+        assertEquals(listOf("visible.mp4", ".secret_in_movies.mp4"), moviesMerged.videos.map { it.title })
+        assertEquals(3000L, moviesMerged.totalSizeBytes)
+
+        val vaultMerged = merged.first { it.name == ".Vault" }
+        assertTrue(vaultMerged.isHidden)
+        assertEquals(listOf("private_vr.mp4"), vaultMerged.videos.map { it.title })
+    }
 }

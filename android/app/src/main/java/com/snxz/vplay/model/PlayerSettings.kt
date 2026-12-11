@@ -28,6 +28,24 @@ enum class OrientationLockMode(val label: String) {
     PORTRAIT("Portrait")
 }
 
+enum class DecoderMode(val label: String, val shortLabel: String) {
+    AUTO("Auto (HW + SW Fallback)", "Auto"),
+    HARDWARE("Hardware (HW)", "HW"),
+    SOFTWARE("Software (SW)", "SW")
+}
+
+enum class SharpnessPreset(val label: String, val amount: Float) {
+    OFF("Off", 0f),
+    CRISP("Crisp", 0.35f),
+    ULTRA("Ultra", 0.75f);
+
+    companion object {
+        fun fromAmount(value: Float): SharpnessPreset {
+            return entries.minByOrNull { kotlin.math.abs(it.amount - value) } ?: CRISP
+        }
+    }
+}
+
 data class PlayerSettings(
     val viewMode: ViewMode = ViewMode.VR180,
     val isSbs: Boolean = true,
@@ -35,5 +53,8 @@ data class PlayerSettings(
     val invertStereo: Boolean = false,
     val playerMode: PlayerMode = PlayerMode.VR,
     val playbackSpeed: Float = 1.0f,
-    val showHiddenFiles: Boolean = false
+    val showHiddenFiles: Boolean = false,
+    val decoderMode: DecoderMode = DecoderMode.AUTO,
+    val sharpness: Float = SharpnessPreset.CRISP.amount,
+    val vividColor: Boolean = false
 )

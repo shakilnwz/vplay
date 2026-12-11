@@ -34,6 +34,7 @@ fun AppNavHost(
     pendingPlaylist: List<VideoItem>?,
     onPendingPlaylistConsumed: () -> Unit,
     onRequestMediaPermission: () -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
     onPickSafFolder: () -> Unit,
     onPickFiles: () -> Unit
 ) {
@@ -74,6 +75,7 @@ fun AppNavHost(
                 onPlayerModeChange = libraryViewModel::setDefaultPlayerMode,
                 onRefresh = libraryViewModel::refreshAll,
                 onRequestMediaPermission = onRequestMediaPermission,
+                onRequestAllFilesAccess = onRequestAllFilesAccess,
                 onPickSafFolder = onPickSafFolder,
                 onRemoveSafFolder = { folder ->
                     folder.treeUri?.let(libraryViewModel::removeSafFolder)
@@ -131,14 +133,24 @@ fun AppNavHost(
         composable(Routes.SETTINGS) {
             SettingsScreen(
                 settings = libraryState.settings,
+                hasAllFilesAccess = libraryState.hasAllFilesAccess,
                 onBack = { navController.popBackStack() },
-                onShowHiddenFilesChange = libraryViewModel::setShowHiddenFiles,
+                onShowHiddenFilesChange = { enabled ->
+                    libraryViewModel.setShowHiddenFiles(enabled)
+                    if (enabled && !libraryState.hasAllFilesAccess) {
+                        onRequestAllFilesAccess()
+                    }
+                },
+                onRequestAllFilesAccess = onRequestAllFilesAccess,
                 onPlayerModeChange = libraryViewModel::setDefaultPlayerMode,
                 onViewModeChange = libraryViewModel::setDefaultViewMode,
                 onSbsChange = libraryViewModel::setDefaultSbs,
                 onSbsFormatChange = libraryViewModel::setDefaultSbsFormat,
                 onInvertStereoChange = libraryViewModel::setDefaultInvertStereo,
-                onPlaybackSpeedChange = libraryViewModel::setDefaultPlaybackSpeed
+                onPlaybackSpeedChange = libraryViewModel::setDefaultPlaybackSpeed,
+                onDecoderModeChange = libraryViewModel::setDefaultDecoderMode,
+                onSharpnessChange = libraryViewModel::setDefaultSharpness,
+                onVividColorChange = libraryViewModel::setDefaultVividColor
             )
         }
     }

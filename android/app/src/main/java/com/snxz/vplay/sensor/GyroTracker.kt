@@ -32,6 +32,9 @@ class GyroTracker(
     @Volatile
     var isPausedByUserInteraction: Boolean = false
 
+    @Volatile
+    var onPoseUpdated: (() -> Unit)? = null
+
     private var isActive = false
     private var hasReference = false
     private val rawMatrix = FloatArray(9)
@@ -137,6 +140,7 @@ class GyroTracker(
             deltaRollDeg = rollRad * RAD_TO_DEG,
             viewMode = viewMode
         )
+        onPoseUpdated?.invoke()
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

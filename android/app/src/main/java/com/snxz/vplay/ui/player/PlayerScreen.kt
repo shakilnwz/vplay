@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -214,6 +215,7 @@ fun PlayerScreen(
                                 gyroTracker.isPausedByUserInteraction = false
                                 gyroTracker.resetReference()
                             }
+                            gyroTracker.onPoseUpdated = { requestRender() }
                             glSurfaceViewRef = this
                         }
                     },
@@ -224,7 +226,10 @@ fun PlayerScreen(
                             isSbs = settings.isSbs,
                             sbsFormat = settings.sbsFormat,
                             invertStereo = settings.invertStereo,
-                            videoAspectRatio = playbackState.aspectRatio
+                            videoWidth = playbackState.videoWidth,
+                            videoHeight = playbackState.videoHeight,
+                            sharpness = settings.sharpness,
+                            vividColor = settings.vividColor
                         )
                     },
                     onRelease = { glView ->
@@ -255,7 +260,7 @@ fun PlayerScreen(
                     onPlayPrevious = { viewModel.playPrevious() },
                     onPlayNext = { viewModel.playNext() },
                     onRecenter = {
-                        cameraController.recenter()
+                        glSurfaceViewRef?.recenterView() ?: cameraController.recenter()
                         gyroTracker.resetReference()
                     },
                     onLockUi = { viewModel.setUiLocked(true) },
@@ -267,6 +272,10 @@ fun PlayerScreen(
                     onCycleOrientationLock = { viewModel.cycleOrientationLock() },
                     onOrientationLockChange = { viewModel.setOrientationLock(it) },
                     onPlaybackSpeedChange = { viewModel.setPlaybackSpeed(it) },
+                    onCycleDecoderMode = { viewModel.cycleDecoderMode() },
+                    onDecoderModeChange = { viewModel.setDecoderMode(it) },
+                    onSharpnessChange = { viewModel.setSharpness(it) },
+                    onVividColorChange = { viewModel.setVividColor(it) },
                     onVolumeChange = { viewModel.exoController.setVolume(it) },
                     onToggleMute = { viewModel.exoController.toggleMute() },
                     onSwitchToPortraitMode = { viewModel.setPlayerMode(PlayerMode.PORTRAIT) }
@@ -436,6 +445,13 @@ fun PlayerScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             TextButton(onClick = handleExit) {
                                 Text("Back")
+                            }
+                            if (glError == null && !playbackState.isUsingSoftwareDecoder) {
+                                FilledTonalButton(onClick = {
+                                    viewModel.retryWithSoftwareDecoder()
+                                }) {
+                                    Text("Use SW Decoder")
+                                }
                             }
                             Button(onClick = {
                                 glError = null
